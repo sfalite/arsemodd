@@ -22,3 +22,20 @@ the build and test the platform runs after you finish, and when it passes on you
 platform saves your change without testing it again. To see the game as
 players do, run `npx moddio play` (headless Chromium, scripted input; llms.txt, Testing) and Read
 the screenshots it prints. Don't edit anything outside this folder, and never touch node_modules.
+
+## Arsemodd (what this game is)
+
+First-person free-for-all shooter inspired by Roblox's Arsenal: most kills wins the round (kill limit or
+time limit), and every kill moves the player to the next weapon of the ladder.
+
+- `config.ts`: every tunable number (kill limit, round time, hp, speed, respawn, protection, ladder on/off).
+  The sim and the client both import it.
+- `weapons.ts`: the weapon list and `weaponIndexFor(kills)`. `map.ts`: the tile map and spawns.
+  `raycast.ts`: ray against the map, used by the sim (shots) and the client (drawing walls).
+- `sim.ts`: the rules, a 2D tile world. Input is `move` (strafe, back), `aim` (u16 angle) and `fire`.
+  Shots are hitscan. Keep it deterministic; bump `version` when the rules change.
+- `client/main.ts`: first person drawn with a raycaster on Canvas 2D, plus HUD, scoreboard and sounds.
+  HUD and sound events are read from `game.inspect().confirmed.state` (not interpolated); the 3D scene
+  uses the interpolated `state` and the local player from `self`.
+- Touch: stick on the left half, drag to look on the right half, a FOGO button (key `f`).
+- `moddio.json`: `"name"` stays `blank` and `"game"` stays as it is; only `"title"` was changed to Arsemodd.

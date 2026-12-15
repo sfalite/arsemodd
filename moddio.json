@@ -1,6 +1,6 @@
 {
   "name": "blank",
-  "title": "Blank",
+  "title": "Arsemodd",
   "sim": "sim.ts",
   "server": "server.ts",
   "client": "client/index.html",
