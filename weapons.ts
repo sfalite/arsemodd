@@ -1,7 +1,9 @@
 /**
- * Arsemodd's weapons. All of them fire while the button is held (once per `cooldown` ticks, at the
- * rate in config.ts) and hit instantly along the line of sight (hitscan). With WEAPON_LADDER on,
- * `weaponIndexFor(kills)` picks which one a player holds: each kill moves them one step down the list.
+ * Arsemodd's weapons. All shots are instant (hitscan): a ray from the eyes along where the player
+ * looks, to the first wall or player. With WEAPON_LADDER on, `weaponIndexFor(kills)` picks which one a
+ * player holds: each kill moves them one step down the list (a full magazine comes with it).
+ *
+ * Times are in sim ticks (config.ts TICK_RATE, 30 per second); angles in radians.
  */
 import { WEAPON_LADDER } from './config';
 
@@ -11,22 +13,68 @@ export interface Weapon {
   name: string;
   /** Damage of one pellet (a player has 100 hp). */
   damage: number;
+  /** Damage multiplier of a headshot. */
+  headMult: number;
   pellets: number;
-  /** Random aim error in radians, per pellet. */
-  spread: number;
+  /** Random aim error (radius of the cone) when firing from the hip / aiming down the sights. */
+  hipSpread: number;
+  adsSpread: number;
   /** Ticks between shots. */
   cooldown: number;
-  /** How far it reaches, in tiles. */
+  /** Holding the trigger keeps firing. Otherwise one shot per click. */
+  auto: boolean;
+  /** Rounds in a magazine (0: no ammo, a melee weapon). Reserve ammo is unlimited. */
+  mag: number;
+  /** Ticks a reload takes. */
+  reload: number;
+  /** Ticks after it is taken out before it can fire. */
+  draw: number;
+  /** How far it reaches, in metres. */
   range: number;
+  /** Walking speed multiplier while holding it, and while aiming with it. */
+  moveMult: number;
+  adsMoveMult: number;
+  /** Aiming narrows the field of view by this factor. */
+  zoom: number;
+  /** Aiming looks through a scope (a full screen overlay). */
+  scope: boolean;
+  /** View kick per shot (the camera climbs and wanders a little). */
+  kickPitch: number;
+  kickYaw: number;
+  melee: boolean;
 }
 
 export const WEAPONS: Weapon[] = [
-  { id: 'pistol', name: 'Pistola', damage: 26, pellets: 1, spread: 0.01, cooldown: 9, range: 60 },
-  { id: 'smg', name: 'Submetralhadora', damage: 11, pellets: 1, spread: 0.045, cooldown: 3, range: 60 },
-  { id: 'shotgun', name: 'Escopeta', damage: 11, pellets: 8, spread: 0.1, cooldown: 24, range: 14 },
-  { id: 'rifle', name: 'Rifle', damage: 19, pellets: 1, spread: 0.02, cooldown: 5, range: 60 },
-  { id: 'sniper', name: 'Sniper', damage: 100, pellets: 1, spread: 0, cooldown: 42, range: 60 },
-  { id: 'knife', name: 'Faca', damage: 55, pellets: 1, spread: 0, cooldown: 12, range: 1.5 },
+  {
+    id: 'pistol', name: 'Pistol', damage: 24, headMult: 2, pellets: 1, hipSpread: 0.014, adsSpread: 0.003,
+    cooldown: 7, auto: false, mag: 12, reload: 42, draw: 10, range: 150, moveMult: 1, adsMoveMult: 0.85, zoom: 1.25,
+    scope: false, kickPitch: 0.012, kickYaw: 0.004, melee: false,
+  },
+  {
+    id: 'smg', name: 'SMG', damage: 13, headMult: 1.8, pellets: 1, hipSpread: 0.036, adsSpread: 0.012,
+    cooldown: 3, auto: true, mag: 30, reload: 54, draw: 10, range: 110, moveMult: 1.05, adsMoveMult: 0.8, zoom: 1.35,
+    scope: false, kickPitch: 0.008, kickYaw: 0.006, melee: false,
+  },
+  {
+    id: 'shotgun', name: 'Shotgun', damage: 12, headMult: 1.5, pellets: 8, hipSpread: 0.085, adsSpread: 0.055,
+    cooldown: 26, auto: false, mag: 6, reload: 75, draw: 14, range: 40, moveMult: 0.97, adsMoveMult: 0.8, zoom: 1.15,
+    scope: false, kickPitch: 0.05, kickYaw: 0.01, melee: false,
+  },
+  {
+    id: 'rifle', name: 'Assault Rifle', damage: 21, headMult: 2, pellets: 1, hipSpread: 0.024, adsSpread: 0.005,
+    cooldown: 4, auto: true, mag: 30, reload: 60, draw: 12, range: 200, moveMult: 0.95, adsMoveMult: 0.75, zoom: 1.6,
+    scope: false, kickPitch: 0.011, kickYaw: 0.006, melee: false,
+  },
+  {
+    id: 'sniper', name: 'Sniper Rifle', damage: 100, headMult: 1.5, pellets: 1, hipSpread: 0.07, adsSpread: 0,
+    cooldown: 40, auto: false, mag: 5, reload: 78, draw: 18, range: 400, moveMult: 0.88, adsMoveMult: 0.55, zoom: 4,
+    scope: true, kickPitch: 0.06, kickYaw: 0.01, melee: false,
+  },
+  {
+    id: 'knife', name: 'Knife', damage: 55, headMult: 1, pellets: 1, hipSpread: 0, adsSpread: 0,
+    cooldown: 14, auto: true, mag: 0, reload: 0, draw: 8, range: 2.4, moveMult: 1.15, adsMoveMult: 1.15, zoom: 1,
+    scope: false, kickPitch: 0.01, kickYaw: 0, melee: true,
+  },
 ];
 
 /** The index in WEAPONS of the weapon a player with this many kills holds. */

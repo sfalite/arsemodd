@@ -25,17 +25,30 @@ the screenshots it prints. Don't edit anything outside this folder, and never to
 
 ## Arsemodd (what this game is)
 
-First-person free-for-all shooter inspired by Roblox's Arsenal: most kills wins the round (kill limit or
-time limit), and every kill moves the player to the next weapon of the ladder.
+First-person 3D free-for-all shooter inspired by Roblox's Arsenal: most kills wins the round (kill limit
+or time limit), and every kill moves the player to the next weapon of the ladder. Players look up and
+down, jump and aim down sights; weapons have magazines and reloads.
 
-- `config.ts`: every tunable number (kill limit, round time, hp, speed, respawn, protection, ladder on/off).
-  The sim and the client both import it.
-- `weapons.ts`: the weapon list and `weaponIndexFor(kills)`. `map.ts`: the tile map and spawns.
-  `raycast.ts`: ray against the map, used by the sim (shots) and the client (drawing walls).
-- `sim.ts`: the rules, a 2D tile world. Input is `move` (strafe, back), `aim` (u16 angle) and `fire`.
-  Shots are hitscan. Keep it deterministic; bump `version` when the rules change.
-- `client/main.ts`: first person drawn with a raycaster on Canvas 2D, plus HUD, scoreboard and sounds.
-  HUD and sound events are read from `game.inspect().confirmed.state` (not interpolated); the 3D scene
-  uses the interpolated `state` and the local player from `self`.
-- Touch: stick on the left half, drag to look on the right half, a FOGO button (key `f`).
+- `config.ts`: every tunable number (kill limit, round time, hp, speed, gravity, jump, respawn, protection,
+  ladder on/off). The sim and the client both import it.
+- `weapons.ts`: the weapon list (damage, spread, magazine, reload, zoom...) and `weaponIndexFor(kills)`.
+  `map.ts`: the arena (tile map at 2 m per tile, merged collision `BOXES`, `SPAWNS` in metres).
+- `sim.ts`: the rules, a 3D world with Rapier (`@moddio/sim/rapier`, `@dimforge/rapier3d-deterministic-compat`).
+  Players are capsules; walls and the floor are static colliders. Input is `move` (strafe, back), `yaw`,
+  `pitch` and `buttons` (`fire`, `aim`, `jump`, `reload`). Shots are hitscan Rapier ray casts. A hit is matched
+  by the player's collider handle (`col` in state), NOT by `collider.parent()`, which returns a wrong body for
+  static colliders after a snapshot restore. Keep it deterministic; bump `version` when the rules change.
+- Units: metres and radians. Forward is `(-sin yaw, -cos yaw)`; turning right lowers yaw; pitch > 0 looks up.
+- `client/`: three.js renderer (`npm/` holds `three` and Rapier). `main.ts` is the entry (input, camera, frame
+  loop, shots, sounds, HUD data); `world.ts` + `textures.ts` the arena, sky and lights; `guns.ts` the 3D weapon
+  models; `viewmodel.ts` the first-person hands and gun (reload/aim/recoil animations); `avatars.ts` other
+  players; `fx.ts` tracers, decals, particles; `audio.ts` synthesized sounds; `hud.ts` + `index.html` the UI
+  (minimap, FPS, ping, kill feed, scoreboard); `servers.ts` the **Servers** panel (modd.io rooms via
+  `pageRooms` / `switchRoom`); `settings.ts` saved options.
+  HUD and sound events are read from `game.inspect().confirmed.state` (not interpolated); the 3D scene uses the
+  interpolated `state` and the local player from `self`.
+- The whole UI and every text in the code are in English.
+- Touch: stick on the left half, drag to look on the right half, FIRE / AIM / JUMP / RELOAD buttons.
+- `window.__arsemodd` has local-only test hooks (look, weapon, aim, reload, fake players, effects). They never
+  touch the game state.
 - `moddio.json`: `"name"` stays `blank` and `"game"` stays as it is; only `"title"` was changed to Arsemodd.
