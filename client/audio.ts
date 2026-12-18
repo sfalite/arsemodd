@@ -1,0 +1,144 @@
+/**
+ * Sound effects, synthesised with the Web Audio API when the game starts (the game may only load
+ * its own files, and this way there is nothing to download). Shots from other players are panned
+ * and softened by distance.
+ */
+import { settings } from './settings';
+
+type Ctx = AudioContext;
+
+class Sfx {
+  private ctx: Ctx | null = null;
+  private master!: GainNode;
+  private noiseBuf!: AudioBuffer;
+  private comp!: DynamicsCompressorNode;
+
+  /** Browsers only allow sound after a click or key press. */
+  wake(): void {
+    try {
+      if (!this.ctx) {
+        const AC = (window as any).AudioContext || (window as any).webkitAudioContext;
+        if (!AC) return;
+        const ctx: Ctx = new AC();
+        this.ctx = ctx;
+        this.master = ctx.createGain();
+        this.comp = ctx.createDynamicsCompressor();
+        this.comp.threshold.value = -14; this.comp.ratio.value = 5; this.comp.attack.value = 0.002; this.comp.release.value = 0.12;
+        this.master.connect(this.comp); this.comp.connect(ctx.destination);
+        const len = ctx.sampleRate * 1.5;
+        this.noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const d = this.noiseBuf.getChannelData(0);
+        let s = 12345;
+        for (let i = 0; i < len; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; d[i] = s / 2147483648 - 1; }
+      }
+      if (this.ctx.state === 'suspended') void this.ctx.resume();
+      this.master.gain.value = settings.volume;
+    } catch { /* no audio available */ }
+  }
+
+  setVolume(v: number): void { if (this.ctx) this.master.gain.value = v; }
+
+  private out(pan: number): AudioNode {
+    const c = this.ctx!;
+    if (!pan || !c.createStereoPanner) return this.master;
+    const p = c.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    p.connect(this.master);
+    return p;
+  }
+
+  /** A burst of filtered noise. */
+  private burst(dur: number, gain: number, pan: number, type: BiquadFilterType, f0: number, f1: number, q = 0.8, delay = 0): void {
+    const c = this.ctx; if (!c) return;
+    const t = c.currentTime + delay;
+    const src = c.createBufferSource(); src.buffer = this.noiseBuf; src.loop = true;
+    src.playbackRate.value = 0.9 + Math.random() * 0.2;
+    const f = c.createBiquadFilter(); f.type = type; f.Q.value = q;
+    f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t + dur);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f); f.connect(g); g.connect(this.out(pan));
+    src.start(t, Math.random()); src.stop(t + dur + 0.05);
+  }
+
+  /** A pitched tone that slides. */
+  private tone(f0: number, f1: number, dur: number, gain: number, pan: number, type: OscillatorType = 'sine', delay = 0): void {
+    const c = this.ctx; if (!c) return;
+    const t = c.currentTime + delay;
+    const o = c.createOscillator(); o.type = type;
+    o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(this.out(pan));
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+
+  /** A gunshot. `dist` is the distance in metres (0 for your own gun). */
+  shot(weapon: string, dist = 0, pan = 0): void {
+    if (!this.ctx) return;
+    const near = 1 / (1 + dist / 9);
+    const g = (0.25 + 0.75 * near) * (dist > 0 ? 0.8 : 1);
+    const dull = dist > 0 ? Math.max(0.25, 1 - dist / 70) : 1;
+    switch (weapon) {
+      case 'pistol':
+        this.burst(0.14, 0.9 * g, pan, 'bandpass', 2400 * dull, 500, 0.9);
+        this.tone(190, 55, 0.13, 0.6 * g, pan);
+        break;
+      case 'smg':
+        this.burst(0.09, 0.75 * g, pan, 'bandpass', 3000 * dull, 800, 1.0);
+        this.tone(170, 70, 0.08, 0.45 * g, pan);
+        break;
+      case 'shotgun':
+        this.burst(0.4, 1.0 * g, pan, 'lowpass', 4200 * dull, 260, 0.7);
+        this.tone(120, 34, 0.35, 0.9 * g, pan);
+        this.burst(0.25, 0.4 * g, pan, 'bandpass', 1200, 300, 0.6, 0.05);
+        break;
+      case 'rifle':
+        this.burst(0.12, 0.85 * g, pan, 'bandpass', 2000 * dull, 520, 0.9);
+        this.tone(140, 48, 0.12, 0.55 * g, pan);
+        break;
+      case 'sniper':
+        this.burst(0.55, 1.1 * g, pan, 'lowpass', 5200 * dull, 180, 0.6);
+        this.tone(95, 26, 0.5, 1.0 * g, pan);
+        this.burst(0.5, 0.35 * g, pan, 'lowpass', 1400, 200, 0.5, 0.14);
+        break;
+      case 'knife':
+        this.burst(0.2, 0.35 * g, pan, 'bandpass', 500, 2600, 1.4);
+        break;
+    }
+  }
+
+  /** The three clicks of a reload: magazine out, magazine in, charging handle. */
+  reload(stage: 'out' | 'in' | 'rack' | 'shell'): void {
+    switch (stage) {
+      case 'out': this.burst(0.05, 0.5, 0, 'bandpass', 1800, 900, 2); this.tone(330, 180, 0.05, 0.2, 0, 'square'); break;
+      case 'in': this.burst(0.06, 0.6, 0, 'bandpass', 1300, 700, 2); this.tone(220, 120, 0.07, 0.3, 0, 'square'); break;
+      case 'rack': this.burst(0.08, 0.55, 0, 'bandpass', 2600, 1100, 2); this.tone(520, 260, 0.06, 0.2, 0, 'square', 0.05); break;
+      case 'shell': this.burst(0.05, 0.45, 0, 'bandpass', 1500, 800, 2.5); this.tone(260, 150, 0.05, 0.15, 0, 'square'); break;
+    }
+  }
+
+  empty(): void { this.burst(0.03, 0.5, 0, 'bandpass', 2200, 1500, 3); this.tone(900, 500, 0.03, 0.12, 0, 'square'); }
+  draw(): void { this.burst(0.07, 0.35, 0, 'bandpass', 1000, 1900, 1.5); this.tone(280, 380, 0.05, 0.12, 0, 'square'); }
+
+  /** Hit confirmation: a short tick, higher for a headshot. */
+  hit(head: boolean): void {
+    if (head) { this.tone(1900, 1700, 0.09, 0.32, 0, 'sine'); this.tone(2800, 2600, 0.07, 0.15, 0, 'sine', 0.01); }
+    else this.tone(1250, 1050, 0.05, 0.26, 0, 'triangle');
+  }
+  kill(): void { this.tone(660, 660, 0.1, 0.3, 0, 'triangle'); this.tone(990, 990, 0.16, 0.3, 0, 'triangle', 0.09); this.tone(1320, 1320, 0.22, 0.25, 0, 'triangle', 0.18); }
+  hurt(): void { this.tone(120, 60, 0.18, 0.7, 0, 'sawtooth'); this.burst(0.12, 0.4, 0, 'lowpass', 900, 300, 0.7); }
+  death(): void { this.tone(220, 40, 0.7, 0.55, 0, 'sawtooth'); this.burst(0.5, 0.3, 0, 'lowpass', 600, 80, 0.7); }
+  jump(): void { this.burst(0.1, 0.18, 0, 'bandpass', 500, 900, 0.8); }
+  land(power: number): void { this.burst(0.12, 0.2 + 0.4 * power, 0, 'lowpass', 500, 120, 0.8); this.tone(90, 45, 0.1, 0.25 * power, 0); }
+  step(): void { this.burst(0.06, 0.11, 0, 'lowpass', 700 + Math.random() * 300, 200, 0.8); }
+  spawn(): void { this.tone(300, 600, 0.25, 0.14, 0, 'triangle'); }
+  click(): void { this.tone(800, 700, 0.03, 0.1, 0, 'square'); }
+  roundStart(): void { this.tone(440, 440, 0.12, 0.25, 0, 'square'); this.tone(660, 660, 0.12, 0.25, 0, 'square', 0.14); this.tone(880, 880, 0.3, 0.25, 0, 'square', 0.28); }
+  roundEnd(win: boolean): void {
+    if (win) { for (let i = 0; i < 4; i++) this.tone([523, 659, 784, 1047][i], [523, 659, 784, 1047][i], 0.28, 0.25, 0, 'triangle', i * 0.13); }
+    else { this.tone(392, 330, 0.3, 0.25, 0, 'triangle'); this.tone(330, 262, 0.5, 0.25, 0, 'triangle', 0.25); }
+  }
+}
+
+export const sfx = new Sfx();
