@@ -1,0 +1,9 @@
+{
+  "name": "game-packages",
+  "private": true,
+  "description": "npm packages this game uses: add and remove them with `npx moddio add` / `npx moddio remove`.",
+  "dependencies": {
+    "@dimforge/rapier3d-deterministic-compat": "0.21.0",
+    "three": "0.187.0"
+  }
+}
