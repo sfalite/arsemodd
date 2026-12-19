@@ -26,29 +26,46 @@ the screenshots it prints. Don't edit anything outside this folder, and never to
 ## Arsemodd (what this game is)
 
 First-person 3D free-for-all shooter inspired by Roblox's Arsenal: most kills wins the round (kill limit
-or time limit), and every kill moves the player to the next weapon of the ladder. Players look up and
-down, jump and aim down sights; weapons have magazines and reloads.
+or time limit), and every kill moves the player to the next primary weapon of the ladder. Everyone also
+carries a knife (secondary weapon). Players look up and down, jump, run, crouch and aim down sights;
+guns have magazines and reloads. The game waits for `MIN_PLAYERS` (2) with a "Waiting for Players..."
+screen, then counts down and starts; 4 maps rotate every round.
 
-- `config.ts`: every tunable number (kill limit, round time, hp, speed, gravity, jump, respawn, protection,
-  ladder on/off). The sim and the client both import it.
-- `weapons.ts`: the weapon list (damage, spread, magazine, reload, zoom...) and `weaponIndexFor(kills)`.
-  `map.ts`: the arena (tile map at 2 m per tile, merged collision `BOXES`, `SPAWNS` in metres).
+- `config.ts`: every tunable number (kill limit, round time, min players, countdown, hp, speeds, crouch,
+  gravity, jump, respawn, protection, ladder on/off). The sim and the client both import it.
+- `weapons.ts`: the weapon list (damage, spread, magazine, reload, zoom...; the knife is the last entry,
+  `KNIFE_INDEX`) and `weaponIndexFor(kills)` (ladder of the first `LADDER_LENGTH` guns).
+- `maps.ts`: the four arenas (tile maps at 2 m per tile, merged collision `boxes`, `spawns` in metres).
+  All maps live in the ONE physics world side by side, `MAP_SPACING` (130 m) apart (`ox = index * 130`), so
+  colliders are never added or removed. A player's position in the state is a world position (subtract
+  `ox`). `round.map` is the map being played, `round.next` the one after it.
 - `sim.ts`: the rules, a 3D world with Rapier (`@moddio/sim/rapier`, `@dimforge/rapier3d-deterministic-compat`).
-  Players are capsules; walls and the floor are static colliders. Input is `move` (strafe, back), `yaw`,
-  `pitch` and `buttons` (`fire`, `aim`, `jump`, `reload`). Shots are hitscan Rapier ray casts. A hit is matched
-  by the player's collider handle (`col` in state), NOT by `collider.parent()`, which returns a wrong body for
-  static colliders after a snapshot restore. Keep it deterministic; bump `version` when the rules change.
+  Players are capsules (the collider shrinks when crouching); walls and the floor are static colliders.
+  Input is `move` (strafe, back), `yaw`, `pitch` and `buttons` (`fire`, `aim`, `jump`, `reload`, `sprint`,
+  `crouch`, `primary`, `melee`). The weapon slot switch is edge-detected in the sim, so the client holds a
+  slot wish for about 170 ms. Round phases are `'wait'` (`endsAt === 0`: waiting for players; `> 0`:
+  countdown), `'play'` and `'over'`; nobody takes damage in `'wait'`. Shots are hitscan Rapier ray casts. A hit
+  is matched by the player's collider handle (`col` in state), NOT by `collider.parent()`, which returns a
+  wrong body for static colliders after a snapshot restore. Keep it deterministic; bump `version` when the
+  rules change.
 - Units: metres and radians. Forward is `(-sin yaw, -cos yaw)`; turning right lowers yaw; pitch > 0 looks up.
+  Player `y` is the body centre; the feet are `PLAYER_CENTER_Y` (0.9 m) below it in both stances.
 - `client/`: three.js renderer (`npm/` holds `three` and Rapier). `main.ts` is the entry (input, camera, frame
-  loop, shots, sounds, HUD data); `world.ts` + `textures.ts` the arena, sky and lights; `guns.ts` the 3D weapon
-  models; `viewmodel.ts` the first-person hands and gun (reload/aim/recoil animations); `avatars.ts` other
-  players; `fx.ts` tracers, decals, particles; `audio.ts` synthesized sounds; `hud.ts` + `index.html` the UI
-  (minimap, FPS, ping, kill feed, scoreboard); `servers.ts` the **Servers** panel (modd.io rooms via
-  `pageRooms` / `switchRoom`); `settings.ts` saved options.
-  HUD and sound events are read from `game.inspect().confirmed.state` (not interpolated); the 3D scene uses the
-  interpolated `state` and the local player from `self`.
+  loop, shots, sounds, footsteps, damage indicator, HUD data); `themes.ts` the per-map look (sky, fog, weather,
+  surfaces, footstep surface); `world.ts` + `textures.ts` the arenas (procedural PBR textures: albedo, normal
+  from a height field, and an ORM map); `guns.ts` the 3D weapon models; `viewmodel.ts` the first-person hands
+  and gun; `avatars.ts` other players; `fx.ts` tracers (each is removed when its tail reaches the target),
+  decals, particles; `audio.ts` synthesized sounds and footsteps; `hud.ts` + `index.html` the UI (minimap per
+  map, FPS, ping, kill feed, scoreboard, waiting/countdown screens, damage arcs and numbers); `servers.ts` the
+  **Servers** panel (modd.io rooms via `pageRooms` / `switchRoom`); `settings.ts` saved options.
+  HUD and sound events are read from `game.inspect().confirmed.state` (not interpolated: numbers in the
+  interpolated state are blended, so never read lists or ticks from it); the 3D scene uses the interpolated
+  `state` and the local player from `self`. The map on screen is chosen from the camera's x (`floor(x / 130)`).
 - The whole UI and every text in the code are in English.
-- Touch: stick on the left half, drag to look on the right half, FIRE / AIM / JUMP / RELOAD buttons.
-- `window.__arsemodd` has local-only test hooks (look, weapon, aim, reload, fake players, effects). They never
-  touch the game state.
+- Touch: stick on the left half, drag to look on the right half, FIRE / AIM / JUMP buttons from `controls`
+  and our own RELOAD / RUN / CROUCH / KNIFE buttons (`#tbtns`, placed just above the moddio ones so the row
+  never covers the health and ammo).
+- `window.__arsemodd` has local-only test hooks (look, weapon, aim, reload, fake players, effects, cam, ensure,
+  hurtFrom, number, fxActive). They never touch the game state. Input is ignored while the pointer is not
+  locked (or on touch), so scripted tests use a touch viewport.
 - `moddio.json`: `"name"` stays `blank` and `"game"` stays as it is; only `"title"` was changed to Arsemodd.

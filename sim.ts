@@ -1,11 +1,16 @@
 /**
  * Arsemodd: free-for-all first-person shooter in 3D. Everyone against everyone; the round ends at
  * KILL_LIMIT kills or when time runs out, and whoever has the most kills wins. Then a short pause
- * on the winner screen and a new round starts with everyone at zero.
+ * on the winner screen and a new round starts with everyone at zero, on the next map.
  *
- * Physics: Rapier 3D (the deterministic build). The arena is static boxes (map.ts); every player is
- * a dynamic capsule that can't rotate and doesn't collide with other players. The game state keeps
- * each player's body handle and a copy of its position, so the renderer needs no physics.
+ * Rounds only run with MIN_PLAYERS or more players: until then the phase is 'wait' (players can move
+ * and shoot but nobody takes damage), and the round starts after a short countdown once enough have
+ * joined. If the players drop below the minimum the game goes back to waiting.
+ *
+ * Physics: Rapier 3D (the deterministic build). The arenas are static boxes (maps.ts), all of them in
+ * the one world, side by side; every player is a dynamic capsule that can't rotate and doesn't collide
+ * with other players. A crouched player is the same body with a shorter collider. The game state keeps
+ * each player's body and collider handles and a copy of its position, so the renderer needs no physics.
  *
  * Shots are hitscan: a Rapier ray from the eyes along where the player looks, to the first wall or
  * player. Headshots count extra. Weapons have magazines, reloads and aiming (weapons.ts).
@@ -17,12 +22,13 @@ import RAPIER from '@dimforge/rapier3d-deterministic-compat';
 import { defineSim } from '@moddio/sim';
 import { bodyFingerprint, rapier } from '@moddio/sim/rapier';
 import {
-  AIR_ACCEL, EYE_OFFSET, GRAVITY, GROUND_ACCEL, HEAD_HEIGHT, INTERMISSION_SECONDS, JUMP_SPEED, KILL_LIMIT,
-  MAX_HP, PLAYER_CENTER_Y, PLAYER_HALF_HEIGHT, PLAYER_RADIUS, PROTECT_SECONDS, RESPAWN_SECONDS, ROUND_SECONDS,
+  AIR_ACCEL, CROUCH_COLLIDER_OFFSET, CROUCH_EYE_OFFSET, CROUCH_HALF_HEIGHT, CROUCH_HEAD_HEIGHT, CROUCH_MULT, EYE_OFFSET,
+  GRAVITY, GROUND_ACCEL, HEAD_HEIGHT, INTERMISSION_SECONDS, JUMP_SPEED, KILL_LIMIT, MAX_HP, MIN_PLAYERS, PLAYER_CENTER_Y,
+  PLAYER_HALF_HEIGHT, PLAYER_RADIUS, PROTECT_SECONDS, RESPAWN_SECONDS, ROUND_SECONDS, SPRINT_MULT, START_COUNTDOWN_SECONDS,
   TICK_RATE, WALK_SPEED,
 } from './config';
-import { BOXES, MAP_H, MAP_W, SPAWNS, TILE, WORLD_H, WORLD_W } from './map';
-import { WEAPONS, weaponIndexFor } from './weapons';
+import { MAPS, TILE } from './maps';
+import { KNIFE_INDEX, WEAPONS, weaponIndexFor } from './weapons';
 
 type World = InstanceType<typeof RAPIER.World>;
 
@@ -49,6 +55,16 @@ export interface Player {
   aim: boolean;
   jump: boolean;
   reloadKey: boolean;
+  sprintKey: boolean;
+  crouchKey: boolean;
+  primaryKey: boolean;
+  meleeKey: boolean;
+  /** Crouched right now (the collider is the short one), and running right now. */
+  crouch: boolean;
+  sprinting: boolean;
+  /** The weapon in hand: 0 the primary (the ladder weapon `weapon`), 1 the knife. `slotWant` is a pending switch (-1: none). */
+  slot: number;
+  slotWant: number;
   /** A click on a semi-automatic weapon is remembered until this tick. */
   trigger: number;
   reloadWanted: boolean;
@@ -59,7 +75,7 @@ export interface Player {
   /** The name of whoever killed this player last, and the id of whoever hurt them last (for the HUD). */
   killedBy: string;
   lastAttacker: string;
-  /** Index in WEAPONS, rounds in the magazine, and the tick a reload finishes on (0: not reloading). */
+  /** Index in WEAPONS of the primary weapon, rounds in its magazine, and the tick a reload finishes on (0: not reloading). */
   weapon: number;
   ammo: number;
   reloadEnd: number;
@@ -89,7 +105,7 @@ export interface FeedItem {
   victim: string;
   killerName: string;
   victimName: string;
-  /** Index in WEAPONS. */
+  /** Index in WEAPONS of the weapon that made the kill. */
   weapon: number;
   head: boolean;
 }
@@ -98,7 +114,7 @@ export interface FeedItem {
 export interface Shot {
   id: string;
   by: string;
-  /** Index in WEAPONS. */
+  /** Index in WEAPONS of the weapon fired. */
   w: number;
   t: number;
   /** Where the ray started (the eyes) and where it ended. */
@@ -117,12 +133,16 @@ export interface Shot {
 }
 
 export interface Round {
-  phase: 'play' | 'over';
+  /** wait: not enough players (endsAt 0) or counting down to the start (endsAt); play: a round; over: the winner screen. */
+  phase: 'wait' | 'play' | 'over';
   number: number;
-  /** The tick the round (play) or the pause (over) ends on. */
+  /** The tick the countdown (wait), the round (play) or the pause (over) ends on. */
   endsAt: number;
   /** After a round: the winners' ids (more than one on a tie; empty when nobody scored). */
   winners: string[];
+  /** Index in MAPS of the map being played, and of the one that comes next. */
+  map: number;
+  next: number;
 }
 
 export interface ArsemoddState {
@@ -138,6 +158,7 @@ interface Hit { attacker: string; victim: string; amount: number; head: boolean 
 
 const ROUND_TICKS = ROUND_SECONDS * TICK_RATE;
 const PAUSE_TICKS = INTERMISSION_SECONDS * TICK_RATE;
+const START_TICKS = START_COUNTDOWN_SECONDS * TICK_RATE;
 const RESPAWN_TICKS = RESPAWN_SECONDS * TICK_RATE;
 const PROTECT_TICKS = PROTECT_SECONDS * TICK_RATE;
 const TAU = Math.PI * 2;
@@ -155,6 +176,11 @@ const r2 = (v: number): number => Math.round(v * 100) / 100 + 0;
 
 const FOOT_RAYS: [number, number][] = [[0, 0], [0.27, 0], [-0.27, 0], [0, 0.27], [0, -0.27]];
 
+/** Index in WEAPONS of the weapon in hand: the knife in slot 1, else the ladder weapon. */
+export function heldIndex(p: { slot: number; weapon: number }): number {
+  return p.slot === 1 ? KNIFE_INDEX : p.weapon;
+}
+
 /** Whether something solid is just under the feet. */
 function onGround(world: World, body: ReturnType<World['getRigidBody']>, x: number, y: number, z: number): boolean {
   for (const [ox, oz] of FOOT_RAYS) {
@@ -164,37 +190,50 @@ function onGround(world: World, body: ReturnType<World['getRigidBody']>, x: numb
   return false;
 }
 
+/** Makes the player's collider the short (crouched) or the tall one. The feet stay where they are. */
+function setCrouch(world: World, p: Player, crouch: boolean): void {
+  if (p.crouch === crouch) return;
+  const col = world.getCollider(p.col);
+  col.setHalfHeight(crouch ? CROUCH_HALF_HEIGHT : PLAYER_HALF_HEIGHT);
+  col.setTranslationWrtParent({ x: 0, y: crouch ? CROUCH_COLLIDER_OFFSET : 0, z: 0 });
+  p.crouch = crouch;
+}
+
 /** Puts a player on the spawn point farthest from the others still alive (one of the best three). */
 function spawnPlayer(state: ArsemoddState, world: World, id: string, ctx: Ctx): void {
   const p = state.players[id];
+  const map = MAPS[state.round.map];
   const others: Player[] = [];
   for (const oid of Object.keys(state.players).sort()) {
     const o = state.players[oid];
     if (oid !== id && o.alive) others.push(o);
   }
-  const scored = SPAWNS.map(([sx, sz], i) => {
+  const scored = map.spawns.map(([sx, sz], i) => {
     let nearest = 1e9;
     for (const o of others) {
-      const d = (sx - o.x) * (sx - o.x) + (sz - o.z) * (sz - o.z);
+      const d = (map.ox + sx - o.x) * (map.ox + sx - o.x) + (sz - o.z) * (sz - o.z);
       if (d < nearest) nearest = d;
     }
     return { i, d: nearest };
   });
   scored.sort((a, b) => (b.d !== a.d ? b.d - a.d : a.i - b.i));
   const pick = scored[ctx.int(Math.min(3, scored.length))];
-  const [sx, sz] = SPAWNS[pick.i];
+  const [lx, sz] = map.spawns[pick.i];
+  const sx = map.ox + lx;
+  setCrouch(world, p, false);
   const body = world.getRigidBody(p.body);
   body.setEnabled(true);
   body.setTranslation({ x: sx, y: PLAYER_CENTER_Y + 0.02, z: sz }, true);
   body.setLinvel({ x: 0, y: 0, z: 0 }, true);
   p.x = sx; p.y = PLAYER_CENTER_Y + 0.02; p.z = sz;
   // Facing the middle of the map.
-  const dx = WORLD_W / 2 - sx, dz = WORLD_H / 2 - sz;
+  const dx = map.worldW / 2 - lx, dz = map.worldH / 2 - sz;
   const len = Math.sqrt(dx * dx + dz * dz) || 1;
   p.fx = dx / len; p.fz = dz / len; p.pitch = 0;
-  p.speed = 0; p.grounded = true;
+  p.speed = 0; p.grounded = true; p.sprinting = false;
   p.hp = MAX_HP;
   p.alive = true;
+  p.slot = 0; p.slotWant = -1;
   p.protectedUntil = state.tick + PROTECT_TICKS;
   p.ammo = WEAPONS[p.weapon].mag;
   p.reloadEnd = 0;
@@ -205,7 +244,8 @@ function spawnPlayer(state: ArsemoddState, world: World, id: string, ctx: Ctx): 
 function newPlayer(name: string, body: number, col: number): Player {
   return {
     name, body, col, x: 1, y: PLAYER_CENTER_Y, z: 1, fx: 0, fz: -1, pitch: 0, move: [0, 0], speed: 0, grounded: true,
-    fire: false, aim: false, jump: false, reloadKey: false, trigger: 0, reloadWanted: false,
+    fire: false, aim: false, jump: false, reloadKey: false, sprintKey: false, crouchKey: false, primaryKey: false, meleeKey: false,
+    crouch: false, sprinting: false, slot: 0, slotWant: -1, trigger: 0, reloadWanted: false,
     hp: MAX_HP, alive: false, kills: 0, deaths: 0, killedBy: '', lastAttacker: '',
     weapon: 0, ammo: WEAPONS[0].mag, reloadEnd: 0, cooldownUntil: 0,
     respawnAt: 0, deadAt: -1000, protectedUntil: 0, jumpCd: 0,
@@ -214,23 +254,26 @@ function newPlayer(name: string, body: number, col: number): Player {
 }
 
 /** Sets the body's velocity from the held input, and jumps. */
-function drive(state: ArsemoddState, world: World, p: Player, playing: boolean): void {
+function drive(state: ArsemoddState, world: World, p: Player, moving: boolean): void {
   const body = world.getRigidBody(p.body);
   const t = body.translation(), v = body.linvel();
   const grounded = onGround(world, body, t.x, t.y, t.z);
   p.grounded = grounded;
-  const w = WEAPONS[p.weapon];
-  let fwd = playing ? -p.move[1] : 0, side = playing ? p.move[0] : 0;
+  const w = WEAPONS[heldIndex(p)];
+  let fwd = moving ? -p.move[1] : 0, side = moving ? p.move[0] : 0;
   const len = Math.sqrt(fwd * fwd + side * side);
   if (len > 1) { fwd /= len; side /= len; }
-  const aiming = playing && p.aim && w.zoom > 1;
-  const speed = WALK_SPEED * w.moveMult * (aiming ? w.adsMoveMult : 1) * (p.reloadEnd ? 0.92 : 1);
+  const aiming = moving && p.aim && w.zoom > 1;
+  // Running needs Shift, mostly forward, no aiming, no crouching and no trigger held.
+  p.sprinting = moving && p.sprintKey && fwd > 0.3 && !p.crouch && !aiming && !p.fire;
+  const speed = WALK_SPEED * w.moveMult * (aiming ? w.adsMoveMult : 1) * (p.reloadEnd ? 0.92 : 1)
+    * (p.sprinting ? SPRINT_MULT : 1) * (p.crouch ? CROUCH_MULT : 1);
   // Forward is (fx, fz); right is (-fz, fx).
   const wx = (p.fx * fwd - p.fz * side) * speed;
   const wz = (p.fz * fwd + p.fx * side) * speed;
   const k = grounded ? GROUND_ACCEL : AIR_ACCEL;
   let vy = v.y;
-  if (playing && p.jump && grounded && state.tick >= p.jumpCd && vy < 2) {
+  if (moving && p.jump && !p.crouch && grounded && state.tick >= p.jumpCd && vy < 2) {
     vy = JUMP_SPEED;
     p.jumpCd = state.tick + 6;
     p.jumpedAt = state.tick;
@@ -239,10 +282,11 @@ function drive(state: ArsemoddState, world: World, p: Player, playing: boolean):
   body.setLinvel({ x: v.x + (wx - v.x) * k, y: vy, z: v.z + (wz - v.z) * k }, true);
 }
 
-/** One trigger pull: ammo, cooldown and every pellet's ray. Damage is applied later, all at once. */
-function fireWeapon(state: ArsemoddState, world: World, ids: string[], id: string, ctx: Ctx, hits: Hit[]): void {
+/** One trigger pull: ammo, cooldown and every pellet's ray. Damage is applied later, all at once (and only in a live round). */
+function fireWeapon(state: ArsemoddState, world: World, ids: string[], id: string, ctx: Ctx, hits: Hit[], live: boolean): void {
   const p = state.players[id];
-  const w = WEAPONS[p.weapon];
+  const wi = heldIndex(p);
+  const w = WEAPONS[wi];
   const tick = state.tick;
   p.cooldownUntil = tick + w.cooldown;
   p.firedAt = tick;
@@ -252,7 +296,7 @@ function fireWeapon(state: ArsemoddState, world: World, ids: string[], id: strin
     p.ammo -= 1;
     if (p.ammo <= 0) { p.ammo = 0; p.reloadEnd = tick + w.reload; }
   }
-  const ox = p.x, oy = p.y + EYE_OFFSET, oz = p.z;
+  const ox = p.x, oy = p.y + (p.crouch ? CROUCH_EYE_OFFSET : EYE_OFFSET), oz = p.z;
   const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch);
   const fx = p.fx * cp, fy = sp, fz = p.fz * cp;
   // Right and up of the view (both unit length and perpendicular to the look direction).
@@ -260,7 +304,9 @@ function fireWeapon(state: ArsemoddState, world: World, ids: string[], id: strin
   const ux = -p.fx * sp, uy = cp, uz = -p.fz * sp;
   let spread = p.aim && w.zoom > 1 ? w.adsSpread : w.hipSpread;
   if (!p.grounded) spread *= 2.5;
+  else if (p.sprinting) spread *= 1.8;
   else if (p.speed > 1.5) spread *= 1.5;
+  if (p.crouch) spread *= 0.7;
   const body = world.getRigidBody(p.body);
   for (let i = 0; i < w.pellets; i++) {
     let dx = fx, dy = fy, dz = fz;
@@ -283,9 +329,9 @@ function fireWeapon(state: ArsemoddState, world: World, ids: string[], id: strin
         const v = state.players[vid];
         if (v.col !== handle) continue;
         kind = 2;
-        // A protected player stops the shot but takes no damage.
-        if (v.protectedUntil <= tick) {
-          const head = hy > v.y - PLAYER_CENTER_Y + HEAD_HEIGHT;
+        // A protected player stops the shot but takes no damage; nobody is hurt while waiting for players.
+        if (live && v.protectedUntil <= tick) {
+          const head = hy > v.y - PLAYER_CENTER_Y + (v.crouch ? CROUCH_HEAD_HEIGHT : HEAD_HEIGHT);
           hits.push({ attacker: id, victim: vid, amount: w.damage * (head ? w.headMult : 1), head });
         }
         break;
@@ -293,7 +339,7 @@ function fireWeapon(state: ArsemoddState, world: World, ids: string[], id: strin
     }
     const n = hit ? hit.normal : { x: 0, y: 0, z: 0 };
     state.shots.push({
-      id: `${tick}:${id}:${i}`, by: id, w: p.weapon, t: tick,
+      id: `${tick}:${id}:${i}`, by: id, w: wi, t: tick,
       ox: r2(ox), oy: r2(oy), oz: r2(oz), hx: r2(hx), hy: r2(hy), hz: r2(hz), nx: r2(n.x), ny: r2(n.y), nz: r2(n.z), k: kind,
     });
   }
@@ -334,26 +380,39 @@ function applyHits(state: ArsemoddState, world: World, hits: Hit[]): void {
     v.killedBy = k.name;
     v.deadAt = tick;
     v.respawnAt = tick + RESPAWN_TICKS;
-    v.fire = false; v.aim = false;
+    v.fire = false; v.aim = false; v.sprinting = false;
     v.reloadEnd = 0;
     world.getRigidBody(v.body).setEnabled(false);
     k.kills += 1;
     k.killAt = tick;
-    const killedWith = k.weapon;
-    // Every kill hands over the next weapon, with a full magazine.
+    const killedWith = heldIndex(k);
+    // Every kill hands over the next gun of the ladder, with a full magazine.
     const next = weaponIndexFor(k.kills);
     if (next !== k.weapon) {
       k.weapon = next;
       k.ammo = WEAPONS[next].mag;
       k.reloadEnd = 0;
-      k.cooldownUntil = tick + WEAPONS[next].draw;
+      if (k.slot === 0) k.cooldownUntil = tick + WEAPONS[next].draw;
     }
     state.feed.push({ id: `${tick}:${vid}`, t: tick, killer: killerId, victim: vid, killerName: k.name, victimName: v.name, weapon: killedWith, head: !!headBy[vid][killerId] });
     if (state.feed.length > 6) state.feed.shift();
   }
 }
 
-function endRound(state: ArsemoddState, ids: string[]): void {
+/** Resets everyone for a fresh start on the map `state.round.map` and puts them on its spawn points. */
+function resetAll(state: ArsemoddState, world: World, ids: string[], ctx: Ctx): void {
+  state.feed = [];
+  for (const id of ids) {
+    const p = state.players[id];
+    p.kills = 0;
+    p.deaths = 0;
+    p.weapon = weaponIndexFor(0);
+    p.alive = false;
+  }
+  for (const id of ids) spawnPlayer(state, world, id, ctx);
+}
+
+function endRound(state: ArsemoddState, ids: string[], ctx: Ctx): void {
   let bestKills = 0, bestDeaths = 0;
   for (const id of ids) {
     const p = state.players[id];
@@ -372,7 +431,9 @@ function endRound(state: ArsemoddState, ids: string[]): void {
   state.round.phase = 'over';
   state.round.winners = winners;
   state.round.endsAt = state.tick + PAUSE_TICKS;
-  for (const id of ids) { const p = state.players[id]; p.fire = false; p.aim = false; p.jump = false; }
+  // The next map is any other one.
+  state.round.next = MAPS.length > 1 ? (state.round.map + 1 + ctx.int(MAPS.length - 1)) % MAPS.length : 0;
+  for (const id of ids) { const p = state.players[id]; p.fire = false; p.aim = false; p.jump = false; p.sprinting = false; }
 }
 
 function startRound(state: ArsemoddState, world: World, ids: string[], ctx: Ctx): void {
@@ -380,46 +441,50 @@ function startRound(state: ArsemoddState, world: World, ids: string[], ctx: Ctx)
   state.round.number += 1;
   state.round.endsAt = state.tick + ROUND_TICKS;
   state.round.winners = [];
-  state.feed = [];
-  for (const id of ids) {
-    const p = state.players[id];
-    p.kills = 0;
-    p.deaths = 0;
-    p.weapon = weaponIndexFor(0);
-    p.alive = false;
-  }
-  for (const id of ids) spawnPlayer(state, world, id, ctx);
+  state.round.map = state.round.next;
+  resetAll(state, world, ids, ctx);
+}
+
+/** Back to waiting for players (too few are left): everyone starts again on the next map. */
+function backToWaiting(state: ArsemoddState, world: World, ids: string[], ctx: Ctx): void {
+  state.round.phase = 'wait';
+  state.round.endsAt = 0;
+  state.round.winners = [];
+  state.round.map = state.round.next;
+  resetAll(state, world, ids, ctx);
 }
 
 export default defineSim({
   name: 'arsemodd',
-  version: '2',
+  version: '3',
   tickRate: TICK_RATE,
   maxPlayers: 16,
   // move: [strafe, back] (-127..127); yaw: the look angle, 0..65535 for a full turn;
-  // pitch: -32767..32767 for straight down to straight up; buttons: held.
-  input: { move: ['i8', 'i8'], yaw: 'u16', pitch: 'i16', buttons: { flags: ['fire', 'aim', 'jump', 'reload'] } },
+  // pitch: -32767..32767 for straight down to straight up; buttons: held (primary / melee pick the gun or the knife).
+  input: { move: ['i8', 'i8'], yaw: 'u16', pitch: 'i16', buttons: { flags: ['fire', 'aim', 'jump', 'reload', 'sprint', 'crouch', 'primary', 'melee'] } },
   physics: rapier(RAPIER, { gravity: { x: 0, y: -GRAVITY, z: 0 }, timestep: 1 / TICK_RATE }),
 
   init(ctx): ArsemoddState {
     const world = ctx.physics;
-    // The floor, a little bigger than the arena, and every box of the map.
-    world.createCollider(
-      RAPIER.ColliderDesc.cuboid(WORLD_W / 2 + 2, 1, WORLD_H / 2 + 2).setTranslation(WORLD_W / 2, -1, WORLD_H / 2).setFriction(0.5).setCollisionGroups(WORLD_GROUPS),
-    );
-    for (const b of BOXES) {
+    // Every map in the one world, side by side: its floor (a little bigger than the arena) and every box.
+    for (const m of MAPS) {
       world.createCollider(
-        RAPIER.ColliderDesc.cuboid((b.x1 - b.x0) / 2, b.height / 2, (b.z1 - b.z0) / 2)
-          .setTranslation((b.x0 + b.x1) / 2, b.height / 2, (b.z0 + b.z1) / 2).setFriction(0.5).setCollisionGroups(WORLD_GROUPS),
+        RAPIER.ColliderDesc.cuboid(m.worldW / 2 + 2, 1, m.worldH / 2 + 2).setTranslation(m.ox + m.worldW / 2, -1, m.worldH / 2).setFriction(0.5).setCollisionGroups(WORLD_GROUPS),
       );
+      for (const b of m.boxes) {
+        world.createCollider(
+          RAPIER.ColliderDesc.cuboid((b.x1 - b.x0) / 2, b.height / 2, (b.z1 - b.z0) / 2)
+            .setTranslation(m.ox + (b.x0 + b.x1) / 2, b.height / 2, (b.z0 + b.z1) / 2).setFriction(0.5).setCollisionGroups(WORLD_GROUPS),
+        );
+      }
     }
-    return { tick: 0, players: {}, feed: [], shots: [], round: { phase: 'play', number: 1, endsAt: ROUND_TICKS, winners: [] } };
+    return { tick: 0, players: {}, feed: [], shots: [], round: { phase: 'wait', number: 0, endsAt: 0, winners: [], map: 0, next: 0 } };
   },
 
   join(state, id, ctx, info) {
     const world = ctx.physics;
     const body = world.createRigidBody(
-      RAPIER.RigidBodyDesc.dynamic().setTranslation(TILE * 1.5, PLAYER_CENTER_Y + 0.02, TILE * 1.5).lockRotations().setCcdEnabled(true).setCanSleep(false),
+      RAPIER.RigidBodyDesc.dynamic().setTranslation(MAPS[state.round.map].ox + TILE * 1.5, PLAYER_CENTER_Y + 0.02, TILE * 1.5).lockRotations().setCcdEnabled(true).setCanSleep(false),
     );
     const collider = world.createCollider(
       RAPIER.ColliderDesc.capsule(PLAYER_HALF_HEIGHT, PLAYER_RADIUS)
@@ -450,7 +515,10 @@ export default defineSim({
     const b = input.buttons;
     if (b.fire && !p.fire) p.trigger = state.tick + 6; // a click is remembered for a few ticks
     if (b.reload && !p.reloadKey) p.reloadWanted = true;
+    if (b.primary && !p.primaryKey) p.slotWant = 0;
+    if (b.melee && !p.meleeKey) p.slotWant = 1;
     p.fire = !!b.fire; p.aim = !!b.aim; p.jump = !!b.jump; p.reloadKey = !!b.reload;
+    p.sprintKey = !!b.sprint; p.crouchKey = !!b.crouch; p.primaryKey = !!b.primary; p.meleeKey = !!b.melee;
   },
 
   // Prediction compares only where my own body is (and whether I'm alive); health and score come from the room.
@@ -466,23 +534,34 @@ export default defineSim({
     const ids = Object.keys(state.players).sort();
     while (state.shots.length && tick - state.shots[0].t > SHOT_TICKS) state.shots.shift();
 
-    if (state.round.phase === 'play') {
+    // Rounds: waiting for players -> countdown -> play -> winner screen -> next round (or waiting again).
+    const enough = ids.length >= MIN_PLAYERS;
+    if (state.round.phase === 'wait') {
+      if (!enough) state.round.endsAt = 0;
+      else if (!state.round.endsAt) state.round.endsAt = tick + START_TICKS;
+      else if (tick >= state.round.endsAt) startRound(state, world, ids, ctx);
+    } else if (state.round.phase === 'play') {
       let top = 0;
       for (const id of ids) if (state.players[id].kills > top) top = state.players[id].kills;
-      if (tick >= state.round.endsAt || top >= KILL_LIMIT) endRound(state, ids);
+      if (!enough) backToWaiting(state, world, ids, ctx);
+      else if (tick >= state.round.endsAt || top >= KILL_LIMIT) endRound(state, ids, ctx);
     } else if (tick >= state.round.endsAt) {
-      startRound(state, world, ids, ctx);
+      if (enough) startRound(state, world, ids, ctx);
+      else backToWaiting(state, world, ids, ctx);
     }
-    const playing = state.round.phase === 'play';
+    // Between rounds (the winner screen) everyone stands still; while waiting they can move and shoot, harmlessly.
+    const moving = state.round.phase !== 'over';
+    const live = state.round.phase === 'play';
 
     // Movement: the wanted velocity goes into each body, then the world steps.
     for (const id of ids) {
       const p = state.players[id];
       if (!p.alive) {
-        if (playing && tick >= p.respawnAt) spawnPlayer(state, world, id, ctx);
+        if (moving && tick >= p.respawnAt) spawnPlayer(state, world, id, ctx);
         continue;
       }
-      drive(state, world, p, playing);
+      setCrouch(world, p, moving && p.crouchKey);
+      drive(state, world, p, moving);
     }
     world.step();
     for (const id of ids) {
@@ -493,19 +572,31 @@ export default defineSim({
       p.x = t.x; p.y = t.y; p.z = t.z;
       p.speed = r2(Math.sqrt(v.x * v.x + v.z * v.z));
     }
-    if (!playing) return;
+    if (!moving) return;
 
-    // Reloading and shooting, from where everyone ended up this tick.
+    // Switching weapons, reloading and shooting, from where everyone ended up this tick.
     const hits: Hit[] = [];
     for (const id of ids) {
       const p = state.players[id];
       if (!p.alive) continue;
-      const w = WEAPONS[p.weapon];
-      if (p.reloadEnd && tick >= p.reloadEnd) { p.ammo = w.mag; p.reloadEnd = 0; }
+      if (p.slotWant >= 0) {
+        const want = p.slotWant;
+        p.slotWant = -1;
+        if (want !== p.slot) {
+          // Taking out the other weapon: a reload in progress is lost, and it must be drawn first.
+          p.slot = want;
+          p.reloadEnd = 0;
+          p.trigger = 0;
+          p.cooldownUntil = tick + WEAPONS[heldIndex(p)].draw;
+        }
+      }
+      const gun = WEAPONS[p.weapon];
+      if (p.reloadEnd && tick >= p.reloadEnd) { p.ammo = gun.mag; p.reloadEnd = 0; }
       if (p.reloadWanted) {
         p.reloadWanted = false;
-        if (w.mag > 0 && !p.reloadEnd && p.ammo < w.mag) p.reloadEnd = tick + w.reload;
+        if (p.slot === 0 && gun.mag > 0 && !p.reloadEnd && p.ammo < gun.mag) p.reloadEnd = tick + gun.reload;
       }
+      const w = WEAPONS[heldIndex(p)];
       const pulled = w.auto ? p.fire : p.trigger > tick;
       if (!pulled || tick < p.cooldownUntil) continue;
       if (!w.melee && p.ammo <= 0) {
@@ -514,7 +605,7 @@ export default defineSim({
         continue;
       }
       if (p.reloadEnd) continue;
-      fireWeapon(state, world, ids, id, ctx, hits);
+      fireWeapon(state, world, ids, id, ctx, hits, live);
     }
     if (hits.length) applyHits(state, world, hits);
   },

@@ -1,7 +1,8 @@
 /**
  * Arsemodd's weapons. All shots are instant (hitscan): a ray from the eyes along where the player
- * looks, to the first wall or player. With WEAPON_LADDER on, `weaponIndexFor(kills)` picks which one a
- * player holds: each kill moves them one step down the list (a full magazine comes with it).
+ * looks, to the first wall or player. With WEAPON_LADDER on, `weaponIndexFor(kills)` picks the primary
+ * weapon a player holds: each kill moves them one step down the guns (a full magazine comes with it).
+ * The knife (the last entry) is not on the ladder: every player carries it as a secondary weapon.
  *
  * Times are in sim ticks (config.ts TICK_RATE, 30 per second); angles in radians.
  */
@@ -77,7 +78,11 @@ export const WEAPONS: Weapon[] = [
   },
 ];
 
-/** The index in WEAPONS of the weapon a player with this many kills holds. */
+/** The knife is everyone's secondary weapon (slot 2); the ladder is the guns before it. */
+export const KNIFE_INDEX = WEAPONS.length - 1;
+export const LADDER_LENGTH = KNIFE_INDEX;
+
+/** The index in WEAPONS of the primary weapon a player with this many kills holds. */
 export function weaponIndexFor(kills: number): number {
-  return WEAPON_LADDER ? kills % WEAPONS.length : 3;
+  return WEAPON_LADDER ? kills % LADDER_LENGTH : 3;
 }
