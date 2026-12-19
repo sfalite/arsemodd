@@ -1,25 +1,28 @@
 /**
  * Arsemodd's renderer and controls: a first-person 3D view built with three.js.
  *
- *   Desktop: WASD move, mouse look (click the game once to capture the mouse), left click fires,
- *            right click aims, Space jumps, R reloads, Tab shows the scoreboard, B opens the
- *            server list, Esc frees the mouse.
- *   Phone:   left thumb = stick, drag on the right half to look, FIRE / AIM / JUMP / RELOAD buttons.
+ *   Desktop: WASD move, Shift runs, Ctrl or C crouches, mouse look (click the game once to capture the
+ *            mouse), left click fires, right click aims, Space jumps, R reloads, 1 / 2 / Q / the wheel
+ *            switch between the gun and the knife, Tab shows the scoreboard, B opens the server list,
+ *            Esc frees the mouse.
+ *   Phone:   left thumb = stick, drag on the right half to look, FIRE / AIM / JUMP / RELOAD / RUN / CROUCH / KNIFE buttons.
  *
  * The page never changes the game state. It reads it, sends inputs (move, look, buttons) and draws.
  * Where you look is owned by the page (so turning has no delay) and is sent with every input.
  */
 import { controls, mergeSelf, playInWorker } from '@moddio/client/browser';
 import * as THREE from 'three';
-import { EYE_OFFSET, TICK_RATE } from '../config';
-import type { ArsemoddState, Player, Shot } from '../sim';
-import { WEAPONS } from '../weapons';
+import { CROUCH_EYE_OFFSET, EYE_OFFSET, PLAYER_CENTER_Y, TICK_RATE } from '../config';
+import { BLOCK, CRATE, kindAt, MAP_SPACING, MAPS } from '../maps';
+import { heldIndex, type ArsemoddState, type Player, type Shot } from '../sim';
+import { KNIFE_INDEX, WEAPONS } from '../weapons';
 import { Avatars, colorOf } from './avatars';
-import { sfx } from './audio';
+import { sfx, type StepSurface } from './audio';
 import { Fx } from './fx';
 import { Hud, type HudData } from './hud';
 import { loadSettings, saveSettings, settings } from './settings';
 import { ServersPanel } from './servers';
+import { THEMES } from './themes';
 import { ViewModel } from './viewmodel';
 import { createWorld } from './world';
 
@@ -57,7 +60,10 @@ camera.rotation.order = 'YXZ';
 const avatars = new Avatars(world.scene);
 const fx = new Fx(world.scene);
 const vm = new ViewModel(world.env);
+world.onShow = (theme, env) => vm.setTheme(theme, env);
 world.scene.add(camera);
+// The first map is made while the game connects (it is the map a new server starts on).
+void world.ensure(0);
 
 function resize(): void {
   const w = window.innerWidth, h = window.innerHeight;
@@ -83,11 +89,67 @@ let zoomNow = 1;
 let mouseFire = false, mouseAim = false;
 let tabHeld = false;
 /** Test hooks (see window.__arsemodd): force a weapon, aiming or a reload progress for screenshots. */
-const dbg = { weapon: -1, aim: false, reload: -1, dead: false, over: false, fakes: {} as Record<string, Player> };
+const dbg = { weapon: -1, aim: false, reload: -1, dead: false, over: false, fakes: {} as Record<string, Player>, cam: null as null | { pos: number[]; yaw: number; pitch: number } };
 
+// On a touch screen the moddio buttons hold the three actions that are used all the time; the other four
+// (RELOAD, RUN, CROUCH, KNIFE) are small buttons of our own (#tbtns) just above them, so that the row
+// never grows wide enough to cover the health and ammo.
 const input = controls(canvas, {
-  buttons: [{ key: 'f', label: 'FIRE' }, { key: 'v', label: 'AIM' }, { key: ' ', label: 'JUMP' }, { key: 'r', label: 'RELOAD' }],
+  buttons: [{ key: 'f', label: 'FIRE' }, { key: 'v', label: 'AIM' }, { key: ' ', label: 'JUMP' }],
 });
+const touchBtn = { reload: false, run: false, crouch: false };
+
+// Switching weapons: a key press holds the wish for a moment so that the next input the sim reads has it.
+let slotWish = { slot: 0, until: 0 };
+let heldSlot = 0;
+function wishSlot(slot: number): void { slotWish = { slot, until: performance.now() + 170 }; }
+function toggleSlot(): void {
+  const cur = performance.now() < slotWish.until ? slotWish.slot : heldSlot;
+  wishSlot(cur === 1 ? 0 : 1);
+}
+
+// The small touch buttons (RELOAD is held; RUN and CROUCH switch on and off; KNIFE swaps between the two weapons).
+function setupTouchButtons(): void {
+  const row = document.getElementById('tbtns');
+  if (!row) return;
+  document.body.classList.add('touch');
+  for (const b of Array.from(row.querySelectorAll('button'))) {
+    const act = b.dataset.act;
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      try { b.setPointerCapture(e.pointerId); } catch { /* no such pointer */ }
+      sfx.wake();
+      if (act === 'reload') { touchBtn.reload = true; b.classList.add('on'); }
+      else if (act === 'run') { touchBtn.run = !touchBtn.run; b.classList.toggle('on', touchBtn.run); }
+      else if (act === 'crouch') { touchBtn.crouch = !touchBtn.crouch; b.classList.toggle('on', touchBtn.crouch); }
+      else if (act === 'knife') { toggleSlot(); b.classList.add('on'); }
+    });
+    const lift = () => {
+      if (act === 'reload') touchBtn.reload = false;
+      if (act === 'reload' || act === 'knife') b.classList.remove('on');
+    };
+    b.addEventListener('pointerup', lift);
+    b.addEventListener('pointercancel', lift);
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+  // Sit just above the moddio buttons, whatever number of rows they wrap into.
+  let bar: HTMLElement | null = null;
+  const place = () => {
+    if (!bar) bar = Array.from(document.querySelectorAll<HTMLElement>('body div')).find((d) => d.style.flexWrap === 'wrap-reverse') ?? null;
+    const top = bar ? window.innerHeight - bar.getBoundingClientRect().top : 80;
+    row.style.bottom = `${Math.round(top + 10)}px`;
+  };
+  place();
+  setInterval(place, 800);
+  window.addEventListener('resize', place);
+}
+if (touch) setupTouchButtons();
+let lastWheel = 0;
+window.addEventListener('wheel', (e) => {
+  if (!locked() || servers.isOpen || performance.now() - lastWheel < 220 || Math.abs(e.deltaY) < 1) return;
+  lastWheel = performance.now();
+  toggleSlot();
+}, { passive: true });
 const locked = () => document.pointerLockElement === canvas;
 const servers = new ServersPanel(
   () => { try { document.exitPointerLock(); } catch { /* not locked */ } refreshPause(); },
@@ -154,8 +216,13 @@ canvas.addEventListener('pointercancel', lift);
 
 document.addEventListener('keydown', (e) => {
   sfx.wake();
+  if (e.ctrlKey && active() && e.key !== 'F5') e.preventDefault(); // Ctrl crouches: keep the browser's own shortcuts (save, bookmark...) out of the way
   if (e.key === 'Tab') { e.preventDefault(); tabHeld = true; }
   else if (e.key === 'b' || e.key === 'B') { if (!e.repeat) servers.toggle(); }
+  else if (e.repeat) { /* the keys below act once per press */ }
+  else if (e.key === '1') wishSlot(0);
+  else if (e.key === '2') wishSlot(1);
+  else if (e.key === 'q' || e.key === 'Q') toggleSlot();
   else if (e.key === 'Escape' && servers.isOpen) servers.close();
   else if (e.key === ' ' || e.key.startsWith('Arrow')) e.preventDefault();
 });
@@ -200,7 +267,11 @@ try {
           fire: on && (mouseFire || k.has('f')),
           aim: on && (mouseAim || k.has('v')),
           jump: on && k.has(' '),
-          reload: on && k.has('r'),
+          reload: on && (k.has('r') || touchBtn.reload),
+          sprint: on && (k.has('shift') || touchBtn.run),
+          crouch: on && (k.has('control') || k.has('c') || touchBtn.crouch),
+          primary: on && performance.now() < slotWish.until && slotWish.slot === 0,
+          melee: on && performance.now() < slotWish.until && slotWish.slot === 1,
         },
       };
     },
@@ -226,6 +297,16 @@ let lastWeapon = -1, weaponChangedAt = 0;
 let reloadStage = 0;
 let lastY = 0, vy = 0, wasGrounded = true;
 let stepAcc = 0;
+let eyeOff = EYE_OFFSET;
+let sprintFov = 1;
+let lastCount = -1;
+let warmed = false;
+/** Where each other player was last frame, and how far they have walked since their last step. */
+const walkers = new Map<string, { x: number; z: number; acc: number }>();
+/** The damage indicator: who hurt you (their place, in case they are gone), how long the arc lasts, how hard it hit. */
+const hurtArcs = new Map<string, { x: number; z: number; life: number; amount: number }>();
+let lastMyHp = -1;
+const lastHp = new Map<string, number>();
 let lastEmpty = 0;
 let lastPhase = '', lastRoundNo = 0;
 let primed = false;
@@ -238,9 +319,97 @@ const ndc = new THREE.Vector3();
 
 type Frame = ReturnType<typeof game.inspect>;
 
+/** What the ground sounds like at a place: boxes you can stand on have their own sound, else the map's floor. */
+function surfaceAt(mapIdx: number, x: number, y: number, z: number): StepSurface {
+  const map = MAPS[mapIdx];
+  if (y - PLAYER_CENTER_Y > 0.25) {
+    const k = kindAt(map, x - map.ox, z);
+    if (k === CRATE) return 'wood';
+    if (k === BLOCK) return 'metal';
+    if (k) return 'concrete';
+  }
+  return THEMES[map.theme].steps;
+}
+
+/**
+ * Damage in the confirmed state: the health you lost (an arc towards whoever hurt you) and the health others
+ * lost to you (a number at the crosshair; it counts only players whose last attacker is you).
+ */
+function trackDamage(conf: ArsemoddState, cMe: Player, players: Record<string, Player>): void {
+  if (lastMyHp >= 0 && cMe.alive !== undefined) {
+    const lost = Math.max(0, lastMyHp) - Math.max(0, cMe.hp);
+    const by = cMe.lastAttacker;
+    if (lost > 0.5 && by && by !== me) {
+      const a = players[by] ?? conf.players[by];
+      const old = hurtArcs.get(by);
+      hurtArcs.set(by, { x: a ? a.x : old?.x ?? cMe.x, z: a ? a.z : old?.z ?? cMe.z, life: 2.4, amount: Math.min(80, (old && old.life > 1.6 ? old.amount : 0) + lost) });
+    }
+  }
+  lastMyHp = cMe.hp;
+  for (const id of Object.keys(conf.players)) {
+    if (id === me) continue;
+    const p = conf.players[id];
+    const prev = lastHp.get(id);
+    lastHp.set(id, p.hp);
+    if (prev === undefined) continue;
+    const drop = Math.max(0, prev) - Math.max(0, p.hp);
+    if (drop > 0.5 && p.lastAttacker === me) {
+      const killed = !p.alive || p.hp <= 0;
+      hud.damageNumber(drop, killed ? 'kill' : cMe.headAt === cMe.hitAt ? 'head' : 'hit');
+    }
+  }
+  for (const id of lastHp.keys()) if (!conf.players[id]) lastHp.delete(id);
+}
+
+/** Turns the stored attackers into arcs on screen, following your turning. */
+function updateArcs(players: Record<string, Player>, selfP: Player, dt: number): void {
+  const list: { angle: number; alpha: number }[] = [];
+  for (const [id, a] of hurtArcs) {
+    a.life -= dt;
+    if (a.life <= 0) { hurtArcs.delete(id); continue; }
+    const src = players[id];
+    if (src && src.alive) { a.x = src.x; a.z = src.z; }
+    const dx = a.x - selfP.x, dz = a.z - selfP.z;
+    if (dx * dx + dz * dz < 0.04) continue;
+    let rel = Math.atan2(-dx, -dz) - yaw;
+    rel = ((rel + Math.PI) % TAU + TAU) % TAU - Math.PI;
+    list.push({ angle: -rel, alpha: Math.min(1, a.life / 1.2) * clamp(0.55 + a.amount / 60, 0.55, 1) });
+  }
+  hud.setIndicators(list.slice(0, 6));
+}
+
+/** Footsteps of the other players: walked distance in strides, volume by distance, pan by side. */
+function stepOthers(players: Record<string, Player>, frozen: boolean, mapIdx: number, dt: number): void {
+  const right = tmpN.set(1, 0, 0).applyQuaternion(camera.quaternion);
+  let played = 0;
+  for (const id of Object.keys(players)) {
+    if (id === me) continue;
+    const p = players[id];
+    let wk = walkers.get(id);
+    if (!wk) { wk = { x: p.x, z: p.z, acc: 0 }; walkers.set(id, wk); }
+    const d = Math.hypot(p.x - wk.x, p.z - wk.z);
+    wk.x = p.x; wk.z = p.z;
+    if (!p.alive || frozen || d > 2.5 || dt <= 0) { wk.acc = 0; continue; }   // a jump in position is a respawn, not a walk
+    if (!p.grounded || d / dt < 1.2) continue;
+    wk.acc += d;
+    const stride = p.crouch ? 1.5 : p.sprinting ? 2.7 : 2.2;
+    if (wk.acc < stride) continue;
+    wk.acc = 0;
+    const dx = p.x - camera.position.x, dz = p.z - camera.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 34 || played >= 4) continue;
+    played++;
+    const vol = Math.pow(Math.max(0, 1 - dist / 34), 1.7) * 0.9;
+    const pan = dist > 0.5 ? (right.x * dx + right.z * dz) / dist : 0;
+    sfx.step({ surface: surfaceAt(mapIdx, p.x, p.y, p.z), vol, pan: pan * 0.85, crouch: p.crouch, sprint: p.sprinting });
+  }
+  for (const id of walkers.keys()) if (!players[id]) walkers.delete(id);
+}
+
 function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
   const now = performance.now();
-  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  const rawDt = (now - lastTime) / 1000;
+  const dt = Math.min(0.05, rawDt);
   lastTime = now;
   clock += dt;
 
@@ -253,10 +422,32 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
   const tickNow = selfState?.tick ?? s.tick;
   lastTickSeen = tickNow;
   const hudTick = conf?.tick ?? s.tick;
-  const weaponIdx = dbg.weapon >= 0 ? dbg.weapon : selfP.weapon;
+  const weaponIdx = dbg.weapon >= 0 ? dbg.weapon : heldIndex(selfP);
   const w = WEAPONS[weaponIdx];
+  heldSlot = selfP.slot;
   const alive = dbg.dead ? false : cMe ? cMe.alive : selfP.alive;
-  const playing = s.round.phase === 'play';
+  /** Everyone can move and shoot except on the winner screen (while waiting for players nothing hurts). */
+  const playing = s.round.phase !== 'over';
+  const round = conf?.round ?? s.round;
+
+  // ---- which map is on screen: the one the camera is standing on (so a teleport and the picture never disagree) ----
+  const viewX = dbg.cam ? dbg.cam.pos[0] : selfP.x;
+  const mapIdx = clamp(Math.floor(viewX / MAP_SPACING), 0, MAPS.length - 1);
+  if (mapIdx !== world.shown) {
+    if (world.isReady(mapIdx)) {
+      world.show(mapIdx);
+      fx.clear();
+      if (!warmed) { warmed = true; vm.warm(renderer); }
+      hud.loading(null);
+      if (primed) { const f = $('fade'); f.style.transition = 'none'; f.style.opacity = '1'; void f.offsetWidth; f.style.transition = 'opacity .6s ease-out'; f.style.opacity = '0'; }
+    } else {
+      hud.loading(MAPS[mapIdx].name);
+      void world.ensure(mapIdx);
+    }
+  }
+  // Get the next map ready during the winner screen.
+  if (round.phase === 'over' && round.next !== mapIdx) void world.ensure(round.next);
+  const theme = THEMES[MAPS[mapIdx].theme];
 
   // ---- one-time priming: don't replay old events when joining ----
   if (!primed && conf) {
@@ -264,7 +455,7 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
     for (const f of conf.feed) seenFeed.add(f.id);
     lastHitAt = cMe?.hitAt ?? -1; lastHurtAt = cMe?.hurtAt ?? -1; lastKills = cMe?.kills ?? 0;
     lastFired = selfP.firedAt; lastJumped = selfP.jumpedAt;
-    lastAlive = alive; lastWeapon = selfP.weapon; weaponChangedAt = now - 1000;
+    lastAlive = alive; lastWeapon = heldIndex(selfP); weaponChangedAt = now - 1000;
     lastPhase = s.round.phase; lastRoundNo = s.round.number;
     lastY = selfP.y;
     yaw = Math.atan2(-selfP.fx, -selfP.fz);
@@ -280,9 +471,10 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
   lastAlive = alive;
 
   // ---- weapon changes ----
-  if (selfP.weapon !== lastWeapon) {
-    if (lastWeapon >= 0) { weaponChangedAt = now; sfx.draw(); }
-    lastWeapon = selfP.weapon; reloadStage = 0;
+  const heldNow = heldIndex(selfP);
+  if (heldNow !== lastWeapon) {
+    if (lastWeapon >= 0) { weaponChangedAt = now; sfx.draw(heldNow === KNIFE_INDEX); }
+    lastWeapon = heldNow; reloadStage = 0;
   }
   const drawProg = clamp((now - weaponChangedAt) / 330, 0, 1);
 
@@ -321,15 +513,25 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
   lastY = selfP.y;
   if (selfP.grounded && !wasGrounded && alive) sfx.land(clamp(Math.abs(vy) / 9, 0.1, 1));
   wasGrounded = selfP.grounded;
-  if (alive && selfP.grounded && selfP.speed > 1.5) {
+  // Your footsteps: one per stride (shorter when crouched, longer when running), in the sound of the ground you stand on.
+  if (alive && selfP.grounded && selfP.speed > 1.2) {
     stepAcc += dt * selfP.speed;
-    if (stepAcc > 2.3) { stepAcc = 0; sfx.step(); }
-  } else stepAcc = Math.min(stepAcc, 1.5);
+    const stride = selfP.crouch ? 1.5 : selfP.sprinting ? 2.7 : 2.2;
+    if (stepAcc > stride) {
+      stepAcc = 0;
+      sfx.step({ surface: surfaceAt(mapIdx, selfP.x, selfP.y, selfP.z), crouch: selfP.crouch, sprint: selfP.sprinting });
+    }
+  } else stepAcc = Math.min(stepAcc, 1.4);
+  // Other players' footsteps, from how far they have walked, quieter with distance and panned to their side.
+  stepOthers(players, round.phase === 'over', mapIdx, dt);
 
   // ---- camera ----
-  const aimWant = dbg.aim || (alive && playing && (mouseAim || input.keys.has('v')) && !reloading && active()) ? 1 : 0;
-  const eyeX = selfP.x, eyeZ = selfP.z;
-  let eyeY = selfP.y + EYE_OFFSET;
+  const aimWant = dbg.aim || (alive && playing && (mouseAim || input.keys.has('v')) && !reloading && !selfP.sprinting && active()) ? 1 : 0;
+  // The eyes sink and rise smoothly when you crouch or stand up; running widens the view a little.
+  eyeOff += ((selfP.crouch ? CROUCH_EYE_OFFSET : EYE_OFFSET) - eyeOff) * Math.min(1, dt * 14);
+  sprintFov += ((selfP.sprinting && alive ? 1.07 : 1) - sprintFov) * Math.min(1, dt * 7);
+  const eyeX = dbg.cam ? dbg.cam.pos[0] : selfP.x, eyeZ = dbg.cam ? dbg.cam.pos[2] : selfP.z;
+  let eyeY = dbg.cam ? dbg.cam.pos[1] : selfP.y + eyeOff;
   let roll = 0;
   if (!alive) {
     const t = clamp((clock - deathStart) / 0.7, 0, 1);
@@ -347,15 +549,16 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
   const aimT = vm.aimT;
   const zoom = lerp(1, w.zoom, aimT);
   zoomNow = 1 / zoom;
-  const fovKey = settings.fov * 1000 + zoom * 100 + camera.aspect;
+  const fovKey = settings.fov * 1000 + zoom * 100 + camera.aspect + Math.round(sprintFov * 500) * 1e-3;
   if (fovKey !== lastFov) {
     lastFov = fovKey;
-    const tanH = Math.tan((settings.fov * Math.PI) / 360) / zoom;
+    const tanH = Math.tan((settings.fov * Math.PI) / 360) * sprintFov / zoom;
     camera.fov = (2 * Math.atan(tanH / camera.aspect) * 180) / Math.PI;
     camera.updateProjectionMatrix();
   }
   camera.position.set(eyeX, eyeY, eyeZ);
-  camera.rotation.set(pitch, yaw, roll);
+  if (dbg.cam) camera.rotation.set(dbg.cam.pitch, dbg.cam.yaw, 0);
+  else camera.rotation.set(pitch, yaw, roll);
   camera.updateMatrixWorld(true);
 
   // ---- viewmodel ----
@@ -364,7 +567,8 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
     aiming: aimWant === 1,
     speed: selfP.speed, vy, grounded: selfP.grounded,
     reload: reloadProg, draw: drawProg,
-    lookDX, lookDY, bob: settings.bob, alive: alive && playing,
+    lookDX, lookDY, bob: settings.bob, alive: alive && playing && !dbg.cam || (!!dbg.cam && dbg.weapon >= 0),
+    sprinting: selfP.sprinting && alive,
   });
   lookDX = 0; lookDY = 0;
 
@@ -380,6 +584,7 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
     if (cMe.hurtAt > lastHurtAt && cMe.alive) { hud.hurt(30); sfx.hurt(); }
     else if (cMe.hurtAt > lastHurtAt) hud.hurt(60);
     lastHurtAt = cMe.hurtAt;
+    trackDamage(conf, cMe, players);
     for (const f of conf.feed) {
       if (seenFeed.has(f.id)) continue;
       seenFeed.add(f.id);
@@ -389,9 +594,14 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
   }
   if (s.round.phase !== lastPhase || s.round.number !== lastRoundNo) {
     if (s.round.phase === 'over') sfx.roundEnd(s.round.winners.includes(me));
-    else if (lastPhase) sfx.roundStart();
+    else if (lastPhase && s.round.phase === 'play') sfx.roundStart();
     lastPhase = s.round.phase; lastRoundNo = s.round.number;
   }
+  // A tick for each second before the match starts.
+  if (round.phase === 'wait' && round.endsAt > 0) {
+    const n = Math.ceil((round.endsAt - hudTick) / TICK_RATE);
+    if (n !== lastCount && n > 0 && n <= 9) { lastCount = n; sfx.countdown(n === 1); }
+  } else lastCount = -1;
 
   // ---- bullets: yours from your own predicted world, everyone else's from the room ----
   const current = new Set<string>();
@@ -407,6 +617,7 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
       vm.muzzleNdc(ndc);
       from.set(ndc.x, ndc.y, 0.5).unproject(camera).sub(camera.position).normalize().multiplyScalar(0.7).add(camera.position);
       if (!sw.melee) fx.tracer(from, to, true, sw.pellets > 1);
+      else if (sh.k !== 0) sfx.stab(sh.k === 1);
     } else {
       if (!avatars.muzzle(sh.by, from)) from.set(sh.ox, sh.oy, sh.oz);
       if (!sw.melee) fx.tracer(from, to, false, sw.pellets > 1);
@@ -429,29 +640,31 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
   // ---- the world ----
   avatars.update(players, me, tickNow, dt, camera.position);
   fx.update(dt);
-  world.update(camera.position, clock);
+  world.update(camera.position, clock, dt);
 
   renderer.clear();
   renderer.render(world.scene, camera);
-  if (alive && playing && !vm.scoped) vm.render(renderer);
+  if ((alive && playing && !dbg.cam || (!!dbg.cam && dbg.weapon >= 0)) && !vm.scoped) vm.render(renderer);
 
   // ---- interface ----
   const moving = selfP.grounded ? clamp(selfP.speed / 6.5, 0, 1) : 1;
-  const baseSpread = (aimT > 0.5 ? w.adsSpread : w.hipSpread) * (selfP.grounded ? 1 : 2.5) * (selfP.speed > 1.5 ? 1.5 : 1);
+  const baseSpread = (aimT > 0.5 ? w.adsSpread : w.hipSpread) * (selfP.grounded ? 1 : 2.5) * (selfP.speed > 1.5 ? 1.5 : 1) * (selfP.sprinting ? 1.5 : selfP.crouch ? 0.7 : 1);
   const vfov = (camera.fov * Math.PI) / 360;
   const spreadPx = Math.min(70, (Math.tan(baseSpread) / Math.tan(vfov)) * (window.innerHeight / 2) + kickGap + moving * (w.melee ? 0 : 4));
   const hudData: HudData = {
     me: dbg.dead ? { ...(cMe ?? selfP), alive: false, respawnAt: hudTick + 70 } : (cMe ?? selfP), meId: me,
     players: dbg.fakes && Object.keys(dbg.fakes).length ? players : (conf?.players ?? players),
-    round: dbg.over ? { phase: 'over', number: 1, endsAt: hudTick + 200, winners: [me] } : (conf?.round ?? s.round), tick: hudTick,
+    round: dbg.over ? { phase: 'over', number: 1, endsAt: hudTick + 200, winners: [me], map: mapIdx, next: (mapIdx + 1) % MAPS.length } : round, tick: hudTick,
     self: selfP, reload: reloadProg, spread: spreadPx, scoped: vm.scoped, aimT,
     killerName: dbg.dead ? 'bot1' : (cMe?.killedBy ?? ''), touch,
+    stance: selfP.crouch ? 'crouch' : selfP.sprinting ? 'run' : 'stand',
   };
+  updateArcs(players, selfP, dt);
   hud.update(hudData, dt);
   hud.setScoreboard(tabHeld && !touch, hudData);
-  hud.drawMinimap(cMe ?? selfP, players, me, tickNow, yaw);
+  hud.drawMinimap(cMe ?? selfP, players, me, tickNow, yaw, mapIdx);
 
-  fpsFrames++; fpsTime += dt;
+  fpsFrames++; fpsTime += rawDt; // real time, so that a slow frame is not hidden by the clamp above
   if (fpsTime >= 0.5) {
     hud.setFps(Math.round(fpsFrames / fpsTime));
     const ping = (insp.report as { pingMs?: number | null } | undefined)?.pingMs;
@@ -475,13 +688,14 @@ game.onFrame(({ state, self }) => {
   dead(on: boolean) { dbg.dead = on; },
   over(on: boolean) { dbg.over = on; },
   /** Puts stand-in players in the scene (renderer only; they don't exist in the game). */
-  fake(list: { id: string; x: number; z: number; yaw?: number; pitch?: number; weapon?: number; speed?: number; hp?: number; dead?: number; fired?: boolean; shield?: boolean }[]) {
+  fake(list: { id: string; x: number; z: number; yaw?: number; pitch?: number; weapon?: number; speed?: number; hp?: number; dead?: number; fired?: boolean; shield?: boolean; crouch?: boolean; sprint?: boolean; knife?: boolean }[]) {
     dbg.fakes = {};
     for (const o of list) {
       const yawF = o.yaw ?? 0;
       dbg.fakes[o.id] = {
         name: o.id, body: -1, col: -1, x: o.x, y: 0.9, z: o.z, fx: -Math.sin(yawF), fz: -Math.cos(yawF), pitch: o.pitch ?? 0, move: [0, 0],
-        speed: o.speed ?? 0, grounded: true, fire: false, aim: false, jump: false, reloadKey: false, trigger: 0, reloadWanted: false,
+        speed: o.speed ?? 0, grounded: true, fire: false, aim: false, jump: false, reloadKey: false, sprintKey: false, crouchKey: false, primaryKey: false, meleeKey: false,
+        crouch: !!o.crouch, sprinting: !!o.sprint, slot: o.knife ? 1 : 0, slotWant: -1, trigger: 0, reloadWanted: false,
         hp: o.hp ?? 100, alive: o.dead === undefined, kills: 0, deaths: 0, killedBy: '', lastAttacker: '', weapon: o.weapon ?? 0, ammo: 10,
         reloadEnd: 0, cooldownUntil: 0, respawnAt: 0, deadAt: o.dead === undefined ? -1000 : (lastTickSeen - o.dead * TICK_RATE), protectedUntil: o.shield ? lastTickSeen + 9999 : 0, jumpCd: 0,
         firedAt: o.fired ? lastTickSeen : -1000, hitAt: -1000, headAt: -1000, killAt: -1000, hurtAt: -1000, jumpedAt: -1000,
@@ -494,6 +708,19 @@ game.onFrame(({ state, self }) => {
     fx.impact(new THREE.Vector3(to[0], to[1], to[2]), new THREE.Vector3(normal[0], normal[1], normal[2]), kind);
   },
   position() { return [camera.position.x, camera.position.y, camera.position.z]; },
+  /** A free camera (for looking at the maps): cam([x, y, z], yaw, pitch); cam(null) gives the view back. */
+  cam(pos: number[] | null, y = 0, p = 0) { dbg.cam = pos ? { pos, yaw: y, pitch: p } : null; lastFov = -1; },
+  /** How many tracers and bullet holes are alive. */
+  fxActive() { return fx.active(); },
+  /** Which map is on screen, the held slot, and which maps are built. */
+  info() { return { shown: world.shown, slot: heldSlot, ready: MAPS.map((_, i) => world.isReady(i)), theme: world.theme.id }; },
+  ensure(i: number) { return world.ensure(i); },
+  /** Test: pretend someone at (x, z) hurt you, and a hit landed for `amount`. */
+  hurtFrom(x: number, z: number, amount: number) { hurtArcs.set('test' + x + z, { x, z, life: 2.4, amount }); },
+  number(amount: number, kind: 'hit' | 'head' | 'kill') { hud.damageNumber(amount, kind); },
+  /** Shows the weapon alone in front of the camera: showcase({ yaw, pitch, dist, x, y }) or showcase(null). */
+  showcase(o: { yaw?: number; pitch?: number; dist?: number; x?: number; y?: number } | null) { vm.showcase = o ? { yaw: o.yaw ?? 0, pitch: o.pitch ?? 0, dist: o.dist ?? 0.8, x: o.x ?? 0, y: o.y ?? 0 } : null; },
+  sfx,
   get yaw() { return yaw; },
   get pitch() { return pitch; },
   game,

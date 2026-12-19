@@ -29,6 +29,8 @@ export interface ViewState {
   lookDY: number;
   bob: boolean;
   alive: boolean;
+  /** Running right now: the weapon is held low and angled across. */
+  sprinting: boolean;
 }
 
 export class ViewModel {
@@ -38,12 +40,16 @@ export class ViewModel {
   scoped = false;
   /** How far the sights are up, 0..1. */
   aimT = 0;
+  /** Test hook: when set, the weapon floats in front of the camera at this pose, with no hands, to look at the model. */
+  showcase: { yaw: number; pitch: number; dist: number; x: number; y: number } | null = null;
 
   private holder = new THREE.Group();
   private gun: GunModel | null = null;
   private weapon = -1;
   private armR: any; private armL: any; private handR: any; private handL: any;
   private flash: any; private flashLight: any;
+  private hemi: any; private key: any; private rim: any;
+  private sprintT = 0;
   private flashT = 0;
   private bobPhase = 0;
   private kick = 0;
@@ -56,13 +62,14 @@ export class ViewModel {
   constructor(env: any) {
     this.scene.environment = env;
     this.scene.environmentIntensity = 0.9;
-    this.scene.add(new THREE.HemisphereLight(0xdfeaff, 0x6c6459, 1.5));
-    const key = new THREE.DirectionalLight(0xfff0d6, 2.6);
-    key.position.set(0.6, 1, 0.5);
-    this.scene.add(key);
-    const rim = new THREE.DirectionalLight(0x9fd4ff, 0.9);
-    rim.position.set(-0.8, 0.3, -0.4);
-    this.scene.add(rim);
+    this.hemi = new THREE.HemisphereLight(0xdfeaff, 0x6c6459, 1.5);
+    this.scene.add(this.hemi);
+    this.key = new THREE.DirectionalLight(0xfff0d6, 2.6);
+    this.key.position.set(0.6, 1, 0.5);
+    this.scene.add(this.key);
+    this.rim = new THREE.DirectionalLight(0x9fd4ff, 0.9);
+    this.rim.position.set(-0.8, 0.3, -0.4);
+    this.scene.add(this.rim);
     this.scene.add(this.camera);
     this.scene.add(this.holder);
 
@@ -79,6 +86,23 @@ export class ViewModel {
     this.scene.add(this.flashLight);
   }
   private sleeve: any;
+
+  /** The map changed: the weapon gets its sky for reflections and takes the colour and strength of its light. */
+  setTheme(theme: { hemi: { sky: number; ground: number; intensity: number }; sun: { color: number; intensity: number }; envIntensity: number; sky: { top: number } }, env: any): void {
+    this.scene.environment = env;
+    this.scene.environmentIntensity = Math.min(1.1, theme.envIntensity + 0.1);
+    this.hemi.color.set(theme.hemi.sky); this.hemi.groundColor.set(theme.hemi.ground);
+    this.hemi.intensity = Math.min(1.6, theme.hemi.intensity * 1.05 + 0.15);
+    this.key.color.set(theme.sun.color); this.key.intensity = Math.min(2.8, 0.7 + theme.sun.intensity * 0.45);
+    this.rim.color.set(theme.sky.top).lerp(new THREE.Color(0xffffff), 0.5);
+  }
+
+  /** Builds every weapon once and compiles the shaders, so the first time you pull one out nothing stalls. */
+  warm(renderer: any): void {
+    const prev = this.weapon;
+    for (let i = 0; i < WEAPONS.length; i++) { this.setWeapon(i); this.holder.visible = true; renderer.compile(this.scene, this.camera); }
+    if (prev >= 0) this.setWeapon(prev); else { if (this.gun) this.holder.remove(this.gun.group); this.gun = null; this.weapon = -1; }
+  }
 
   setColor(hex: number): void { this.sleeve.color.setHex(hex).lerp(new THREE.Color(0x1c232c), 0.86); }
   resize(aspect: number): void { this.camera.aspect = aspect; this.camera.updateProjectionMatrix(); }
@@ -113,6 +137,16 @@ export class ViewModel {
     if (s.weapon !== this.weapon) this.setWeapon(s.weapon);
     const gun = this.gun!;
     const w = WEAPONS[s.weapon];
+    if (this.showcase) {
+      const sc = this.showcase;
+      this.holder.visible = true; this.armR.visible = this.armL.visible = this.handR.visible = this.handL.visible = false;
+      this.holder.position.set(sc.x, sc.y, -sc.dist);
+      this.holder.rotation.set(sc.pitch, sc.yaw, 0);
+      this.flash.material.opacity = 0; this.flashLight.intensity = 0;
+      if (gun.slide) gun.slide.position.z = 0;
+      if (gun.mag) { gun.mag.position.set(0, 0, 0); gun.mag.visible = true; }
+      return;
+    }
     const show = s.alive;
     this.holder.visible = show; this.armR.visible = show; this.armL.visible = show && gun.reload !== 'none'; this.handR.visible = show; this.handL.visible = show && gun.reload !== 'none';
     if (!show) { this.flash.material.opacity = 0; this.flashLight.intensity = 0; return; }
@@ -127,8 +161,8 @@ export class ViewModel {
     const moving = s.grounded ? Math.min(1, s.speed / 6.5) : 0;
     this.bobPhase += dt * (4 + s.speed * 1.6);
     const bobK = s.bob ? moving * (1 - a * 0.85) : 0;
-    const bobX = Math.cos(this.bobPhase * 0.5) * 0.011 * bobK;
-    const bobY = Math.sin(this.bobPhase) * 0.0075 * bobK;
+    const bobX = Math.cos(this.bobPhase * 0.5) * 0.011 * bobK * (1 + this.sprintT * 0.9);
+    const bobY = Math.sin(this.bobPhase) * 0.0075 * bobK * (1 + this.sprintT * 1.2);
     const breathe = Math.sin(this.time * 1.7) * 0.0016 * (1 - a * 0.7);
 
     // Weapon sway behind the camera's turning.
@@ -138,6 +172,10 @@ export class ViewModel {
     this.swayX += (tx - this.swayX) * sk;
     this.swayY += (ty - this.swayY) * sk;
     const swayK = 1 - a * 0.8;
+
+    // Running: the weapon drops and turns across the body.
+    this.sprintT += ((s.sprinting && s.grounded && s.reload < 0 && a < 0.2 ? 1 : 0) - this.sprintT) * Math.min(1, dt * 9);
+    const sp = this.sprintT;
 
     // Landing dip and jump lift.
     if (s.grounded && !this.wasGrounded) this.landDip = Math.min(1, Math.abs(s.vy) / 9);
@@ -159,14 +197,14 @@ export class ViewModel {
     const lowered = r < 0 ? 0 : smooth(0, 0.14, r) * (1 - smooth(0.86, 1, r));
 
     const hip = gun.hip, ads = gun.ads;
-    const px = lerp(hip[0], ads[0], a) + bobX + this.swayX * swayK;
-    const py = lerp(hip[1], ads[1], a) + bobY + breathe - this.landDip * 0.035 + air * 0.012 - (1 - d) * 0.28 - lowered * 0.025 + this.swayY * swayK;
-    const pz = lerp(hip[2], ads[2], a) + kickBack - this.landDip * 0.01 + lowered * 0.02;
+    const px = lerp(hip[0], ads[0], a) + bobX + this.swayX * swayK - sp * 0.045;
+    const py = lerp(hip[1], ads[1], a) + bobY + breathe - this.landDip * 0.035 + air * 0.012 - (1 - d) * 0.28 - lowered * 0.025 + this.swayY * swayK - sp * 0.05;
+    const pz = lerp(hip[2], ads[2], a) + kickBack - this.landDip * 0.01 + lowered * 0.02 + sp * 0.03;
     this.holder.position.set(px, py, pz);
     this.holder.rotation.set(
-      kickRot - (1 - d) * 0.9 - lowered * 0.3 + this.swayY * 1.2 * swayK,
-      this.swayX * 1.6 * swayK + bobX * 0.6,
-      lowered * 0.22 + this.swayX * 0.5 * swayK,
+      kickRot - (1 - d) * 0.9 - lowered * 0.3 + this.swayY * 1.2 * swayK - sp * 0.42,
+      this.swayX * 1.6 * swayK + bobX * 0.6 + sp * 0.55,
+      lowered * 0.22 + this.swayX * 0.5 * swayK - sp * 0.16,
     );
     // The knife swings instead of kicking.
     if (w.melee && this.kick > 0) {

@@ -3,10 +3,13 @@
  * index.html; this file fills it in from the game state, and only touches the page when a value
  * actually changed.
  */
-import { KILL_LIMIT, MAX_HP, TICK_RATE } from '../config';
-import { KIND_HEIGHT, MAP, MAP_H, MAP_W, OUTER, TILE, TOWER, WALL, WORLD_H, WORLD_W, BLOCK, CRATE } from '../map';
-import type { FeedItem, Player, Round } from '../sim';
-import { WEAPONS } from '../weapons';
+import { KILL_LIMIT, MAX_HP, MIN_PLAYERS, TICK_RATE } from '../config';
+import { BLOCK, CRATE, KIND_HEIGHT, MAPS, OUTER, TILE, TOWER, WALL } from '../maps';
+import { heldIndex, type FeedItem, type Player, type Round } from '../sim';
+import { KNIFE_INDEX, LADDER_LENGTH, WEAPONS } from '../weapons';
+
+/** Arcs of the damage indicator (attackers shown at once). */
+const ARCS = 6;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -41,7 +44,17 @@ export interface HudData {
   aimT: number;
   killerName: string;
   touch: boolean;
+  /** Pressing Shift or Ctrl right now (for the stance label). */
+  stance: 'stand' | 'run' | 'crouch';
 }
+
+/** Colours of each map's minimap: [floor, outer wall, wall, tower, block, crate]. */
+const MM_COLORS: Record<string, string[]> = {
+  foundry: ['#26303b', '#10151c', '#9a6552', '#3f9aa3', '#b99a5c', '#7b5a33'],
+  dust: ['#8a7650', '#4f3c28', '#caa874', '#a8764f', '#b8aa90', '#8a5f34'],
+  neon: ['#1b1b2a', '#0a0a12', '#5a5f72', '#c23a3a', '#2f6fc0', '#765530'],
+  frost: ['#7c8fa6', '#34404f', '#9db0c4', '#3a5370', '#5d7a96', '#8b6e4e'],
+};
 
 export class Hud {
   private last = new Map<string, string>();
@@ -49,7 +62,7 @@ export class Hud {
   private bannerTimer = 0;
   private lastPhase = '';
   private lastRound = 0;
-  private mapCanvas: HTMLCanvasElement;
+  private mapCanvases = new Map<number, HTMLCanvasElement>();
   private mm: CanvasRenderingContext2D;
   private mmCanvas: HTMLCanvasElement;
   private mmFrame = 0;
@@ -60,11 +73,45 @@ export class Hud {
   constructor() {
     this.mmCanvas = $('minimap') as unknown as HTMLCanvasElement;
     this.mm = this.mmCanvas.getContext('2d')!;
-    this.mapCanvas = this.paintMap();
     $('mm-n').style.display = 'none';
-    $('roundinfo').textContent = `Free for all · first to ${KILL_LIMIT}`;
     const ladder = $('ladder');
-    for (let i = 0; i < WEAPONS.length; i++) ladder.appendChild(el('i'));
+    for (let i = 0; i < LADDER_LENGTH; i++) ladder.appendChild(el('i'));
+    const ring = $('dmg-ring');
+    for (let i = 0; i < ARCS; i++) ring.appendChild(el('div', 'dmg-arc'));
+  }
+
+  /**
+   * The damage indicator: one arc around the crosshair per attacker. `angle` is clockwise from straight ahead
+   * (in radians), `alpha` how strong it is. Called every frame; arcs not in the list are hidden.
+   */
+  setIndicators(list: { angle: number; alpha: number }[]): void {
+    const kids = $('dmg-ring').children;
+    for (let i = 0; i < kids.length; i++) {
+      const k = kids[i] as HTMLElement;
+      const it = list[i];
+      const o = it ? Math.max(0, Math.min(1, it.alpha)) : 0;
+      const key = it ? `${Math.round(it.angle * 57.3)}|${Math.round(o * 40)}` : '0';
+      if (this.last.get(`arc${i}`) === key) continue;
+      this.last.set(`arc${i}`, key);
+      k.style.opacity = String(o);
+      if (it) k.style.transform = `rotate(${it.angle}rad)`;
+    }
+  }
+
+  /** A number that floats up from the crosshair when you hurt someone. */
+  damageNumber(amount: number, kind: 'hit' | 'head' | 'kill'): void {
+    const box = $('dmg-nums');
+    while (box.children.length >= 8) box.firstElementChild!.remove();
+    const n = el('div', `dmg-num${kind === 'hit' ? '' : ' ' + kind}`, String(Math.max(1, Math.round(amount))));
+    n.style.setProperty('--dx', `${Math.round((Math.random() - 0.5) * 70) + 22}px`);
+    box.appendChild(n);
+    setTimeout(() => n.remove(), 1000);
+  }
+
+  /** The loading screen while a map's textures are made (null hides it). */
+  loading(mapName: string | null): void {
+    this.show('loading', mapName !== null);
+    if (mapName !== null) this.text('loading-map', mapName);
   }
 
   /** Sets text only if it changed. */
@@ -134,16 +181,35 @@ export class Hud {
   update(d: HudData, dt: number): void {
     const me = d.me, self = d.self;
     const playing = d.round.phase === 'play';
+    /** Players can move and shoot in every phase but the winner screen (while waiting, harmlessly). */
+    const active = d.round.phase !== 'over';
     const secs = (d.round.endsAt - d.tick) / TICK_RATE;
+    const mapName = MAPS[d.round.map]?.name ?? '';
+    const waiting = d.round.phase === 'wait';
+    const counting = waiting && d.round.endsAt > 0;
+    const count = Object.keys(d.players).length;
+
+    // ---- waiting for players / countdown ----
+    this.show('waiting', waiting && !counting);
+    this.show('countdown', counting);
+    if (waiting && !counting) {
+      this.text('wait-count', `${count} / ${MIN_PLAYERS} players`);
+      this.text('wait-sub', count >= MIN_PLAYERS ? 'Starting…' : `The match starts when ${MIN_PLAYERS} players are in`);
+    }
+    if (counting) {
+      this.text('cd-num', String(Math.max(1, Math.ceil(secs))));
+      this.text('cd-map', mapName);
+    }
 
     // ---- round ----
-    this.text('timer', playing ? fmtTime(secs) : '0:00');
+    this.text('timer', playing ? fmtTime(secs) : waiting ? '--:--' : '0:00');
     this.cls('timer', 'low', playing && secs <= 30);
+    this.text('roundinfo', `${mapName} · Free for all · first to ${KILL_LIMIT}`);
     const rows = ranked(d.players);
     const lead = rows[0];
     this.text('leader', lead && lead.p.kills > 0 ? `Leader: ${lead.p.name} · ${lead.p.kills}` : '');
     if (d.round.phase !== this.lastPhase || d.round.number !== this.lastRound) {
-      if (d.round.phase === 'play') this.banner(`ROUND ${d.round.number}`, `Free for all · first to ${KILL_LIMIT} kills`);
+      if (d.round.phase === 'play') this.banner(`ROUND ${d.round.number}`, `${mapName} · first to ${KILL_LIMIT} kills`);
       this.lastPhase = d.round.phase; this.lastRound = d.round.number;
     }
 
@@ -177,24 +243,31 @@ export class Hud {
 
     // ---- weapon ----
     if (self) {
-      const w = WEAPONS[self.weapon];
+      const held = heldIndex(self);
+      const w = WEAPONS[held];
+      const knife = held === KNIFE_INDEX;
       this.text('wname', w.name);
       this.text('mag', w.melee ? '—' : String(self.ammo));
       this.text('reserve', w.melee ? '' : '∞');
+      this.cls('ammo', 'melee', !!w.melee);
       this.cls('mag', 'low', !w.melee && self.ammo <= Math.ceil(w.mag * 0.25));
       const reloading = d.reload >= 0;
       this.cls('reload-bar', 'on', reloading);
       if (reloading) $('reload-fill').style.width = `${Math.round(d.reload * 100)}%`;
+      // The two slots: the ladder weapon (1) and the knife (2).
+      this.text('slot1', `1  ${WEAPONS[self.weapon].name}`);
+      this.cls('slot1', 'on', !knife);
+      this.cls('slot2', 'on', knife);
       const lad = $('ladder').children;
       const ladderKey = `${self.weapon}`;
       if (this.last.get('lad') !== ladderKey) {
         this.last.set('lad', ladderKey);
         for (let i = 0; i < lad.length; i++) lad[i].className = i < self.weapon ? 'done' : i === self.weapon ? 'cur' : '';
-        const next = WEAPONS[(self.weapon + 1) % WEAPONS.length];
+        const next = WEAPONS[(self.weapon + 1) % LADDER_LENGTH];
         this.text('ladder-next', `Next kill: ${next.name}`);
       }
       let msg = '', tone = '';
-      if (me && me.alive && playing) {
+      if (me && me.alive && active) {
         if (reloading) { msg = 'Reloading'; tone = 'warn'; }
         else if (!w.melee && self.ammo === 0) { msg = d.touch ? 'Reload' : 'Reload  [R]'; tone = 'bad'; }
         else if (!w.melee && self.ammo <= Math.ceil(w.mag * 0.25)) { msg = 'Low ammo'; tone = 'warn'; }
@@ -203,11 +276,12 @@ export class Hud {
       const cm = $('center-msg');
       cm.className = tone;
     }
-    this.show('shield-msg', !!me && me.alive && me.protectedUntil > d.tick && playing);
+    this.text('stance', d.stance === 'run' ? 'RUNNING' : d.stance === 'crouch' ? 'CROUCHED' : '');
+    this.show('shield-msg', !!me && me.alive && me.protectedUntil > d.tick && active);
 
     // ---- crosshair ----
     const ch = $('crosshair');
-    const down = !me || !me.alive || !playing;
+    const down = !me || !me.alive || !active;
     const hide = down || d.scoped;
     this.cls('crosshair', 'off', hide);
     this.cls('scope', 'on', d.scoped && !down);
@@ -231,7 +305,7 @@ export class Hud {
     lowEl.style.opacity = hp < 35 ? String(0.35 + 0.25 * Math.sin(performance.now() / 160)) : '0';
 
     // ---- overlays ----
-    const dead = !!me && !me.alive && playing;
+    const dead = !!me && !me.alive && active;
     this.show('death', dead);
     if (dead && me) {
       this.text('death-by', d.killerName ? `Killed by ${d.killerName}` : 'You were eliminated');
@@ -249,7 +323,9 @@ export class Hud {
     this.text('ro-winner', winners.length === 0 ? 'No winner this round' : winners.length === 1 ? `${names[0]} wins` : `${names.join(' & ')} tie`);
     this.text('ro-res', winners.length === 0 ? '' : iWon ? (winners.length > 1 ? 'You tied for the win' : 'Victory') : 'Defeat');
     $('ro-res').className = `res ${iWon ? 'win' : 'lose'}`;
-    this.text('next-round', `Next round in ${Math.max(0, Math.ceil(secs))} s`);
+    const count = Object.keys(d.players).length;
+    this.text('next-round', count < MIN_PLAYERS ? 'Waiting for players…' : `Next round in ${Math.max(0, Math.ceil(secs))} s`);
+    this.text('next-map', `Next map: ${MAPS[d.round.next]?.name ?? ''}`);
     const key = rows.slice(0, 8).map((r) => `${r.id}:${r.p.kills}:${r.p.deaths}`).join(',') + d.meId;
     if (this.last.get('st') === key) return;
     this.last.set('st', key);
@@ -266,13 +342,13 @@ export class Hud {
     this.show('scoreboard', visible);
     if (!visible || !d) return;
     const rows = ranked(d.players);
-    const key = rows.map((r) => `${r.id}:${r.p.kills}:${r.p.deaths}:${r.p.weapon}:${r.p.alive}`).join(',') + d.meId + Math.ceil((d.round.endsAt - d.tick) / TICK_RATE);
+    const key = rows.map((r) => `${r.id}:${r.p.kills}:${r.p.deaths}:${r.p.weapon}:${r.p.slot}:${r.p.alive}`).join(',') + d.meId + Math.ceil((d.round.endsAt - d.tick) / TICK_RATE);
     if (this.last.get('sb') === key) return;
     this.last.set('sb', key);
     const box = $('scoreboard');
     box.replaceChildren();
     const head = el('h3');
-    head.append(el('span', '', 'Scoreboard'), el('span', 'num', `Round ${d.round.number} · first to ${KILL_LIMIT}`));
+    head.append(el('span', '', 'Scoreboard'), el('span', 'num', `${MAPS[d.round.map]?.name ?? ''} · first to ${KILL_LIMIT}`));
     box.appendChild(head);
     const hd = el('div', 'sb-row head');
     hd.append(el('span', '', '#'), el('span', '', 'Player'), el('span', 'r', 'Kills'), el('span', 'r', 'Deaths'), el('span', 'r', 'K/D'), el('span', 'r', 'Weapon'));
@@ -280,7 +356,7 @@ export class Hud {
     rows.forEach((r, i) => {
       const row = el('div', `sb-row num${r.id === d.meId ? ' me' : ''}${r.p.alive ? '' : ' dead'}`);
       const kd = r.p.deaths ? (r.p.kills / r.p.deaths).toFixed(2) : r.p.kills.toFixed(2);
-      row.append(el('span', '', String(i + 1)), el('span', 'nm', r.p.name), el('span', 'r', String(r.p.kills)), el('span', 'r', String(r.p.deaths)), el('span', 'r', kd), el('span', 'r', WEAPONS[r.p.weapon].name));
+      row.append(el('span', '', String(i + 1)), el('span', 'nm', r.p.name), el('span', 'r', String(r.p.kills)), el('span', 'r', String(r.p.deaths)), el('span', 'r', kd), el('span', 'r', WEAPONS[heldIndex(r.p)].name));
       box.appendChild(row);
     });
   }
@@ -289,14 +365,16 @@ export class Hud {
   // Minimap: the map seen from above, turning with you. Enemies only show while they fire (or
   // when they are right next to you), so it is a radar for gunfire and not a wallhack.
   // ---------------------------------------------------------------------------------------------
-  private paintMap(): HTMLCanvasElement {
+  private paintMap(index: number): HTMLCanvasElement {
+    const m = MAPS[index];
     const S = 4;
-    const c = document.createElement('canvas'); c.width = MAP_W * TILE * S; c.height = MAP_H * TILE * S;
+    const c = document.createElement('canvas'); c.width = m.w * TILE * S; c.height = m.h * TILE * S;
     const x = c.getContext('2d')!;
-    x.fillStyle = '#26303b'; x.fillRect(0, 0, c.width, c.height);
-    const colors: Record<number, string> = { [OUTER]: '#10151c', [WALL]: '#9a6552', [TOWER]: '#3f9aa3', [BLOCK]: '#b99a5c', [CRATE]: '#7b5a33' };
-    for (let ty = 0; ty < MAP_H; ty++) for (let tx = 0; tx < MAP_W; tx++) {
-      const k = MAP[ty * MAP_W + tx];
+    const pal = MM_COLORS[m.theme] ?? MM_COLORS.foundry;
+    x.fillStyle = pal[0]; x.fillRect(0, 0, c.width, c.height);
+    const colors: Record<number, string> = { [OUTER]: pal[1], [WALL]: pal[2], [TOWER]: pal[3], [BLOCK]: pal[4], [CRATE]: pal[5] };
+    for (let ty = 0; ty < m.h; ty++) for (let tx = 0; tx < m.w; tx++) {
+      const k = m.tiles[ty * m.w + tx];
       if (!k) {
         // A faint checker so movement is easy to read.
         if ((tx + ty) % 2 === 0) { x.fillStyle = 'rgba(255,255,255,.035)'; x.fillRect(tx * TILE * S, ty * TILE * S, TILE * S, TILE * S); }
@@ -315,8 +393,11 @@ export class Hud {
     return c;
   }
 
-  drawMinimap(me: Player | null, players: Record<string, Player>, meId: string, tick: number, yawNow: number): void {
+  drawMinimap(me: Player | null, players: Record<string, Player>, meId: string, tick: number, yawNow: number, mapIndex: number): void {
     if (++this.mmFrame % 2) return;
+    const map = MAPS[mapIndex] ?? MAPS[0];
+    let mapCanvas = this.mapCanvases.get(map.index);
+    if (!mapCanvas) { mapCanvas = this.paintMap(map.index); this.mapCanvases.set(map.index, mapCanvas); }
     const c = this.mm, W = this.mmCanvas.width, H = this.mmCanvas.height;
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, W, H);
@@ -329,23 +410,24 @@ export class Hud {
     c.translate(W / 2, H / 2);
     c.rotate(theta);
     c.scale(scale, scale);
-    c.translate(-me.x, -me.z);
+    c.translate(-(me.x - map.ox), -me.z);
     c.imageSmoothingEnabled = true;
-    c.drawImage(this.mapCanvas, 0, 0, WORLD_W, WORLD_H);
+    c.drawImage(mapCanvas, 0, 0, map.worldW, map.worldH);
     // Other players: only when they fire or are close.
     for (const id of Object.keys(players)) {
       if (id === meId) continue;
       const p = players[id];
       if (!p.alive) continue;
-      const since = tick - p.firedAt;
+      const since = Math.max(0, tick - p.firedAt); // never negative: the tick shown can lag a shot from a client that is ahead
       const close = (p.x - me.x) ** 2 + (p.z - me.z) ** 2 < 8 * 8;
       if (since > 75 && !close) continue;
       const a = since > 75 ? 0.55 : 1 - since / 90;
+      const px = p.x - map.ox;
       c.fillStyle = `rgba(255,70,70,${a})`;
-      c.beginPath(); c.arc(p.x, p.z, 1.0, 0, 7); c.fill();
+      c.beginPath(); c.arc(px, p.z, 1.0, 0, 7); c.fill();
       c.strokeStyle = `rgba(255,70,70,${a})`; c.lineWidth = 0.35;
-      c.beginPath(); c.moveTo(p.x, p.z); c.lineTo(p.x + p.fx * 2.4, p.z + p.fz * 2.4); c.stroke();
-      if (since < 40) { c.lineWidth = 0.3; c.beginPath(); c.arc(p.x, p.z, 1.5 + since * 0.08, 0, 7); c.stroke(); }
+      c.beginPath(); c.moveTo(px, p.z); c.lineTo(px + p.fx * 2.4, p.z + p.fz * 2.4); c.stroke();
+      if (since < 40) { c.lineWidth = 0.3; c.beginPath(); c.arc(px, p.z, 1.5 + since * 0.08, 0, 7); c.stroke(); }
     }
     c.restore();
     // You, always in the middle and pointing up, with your field of view.

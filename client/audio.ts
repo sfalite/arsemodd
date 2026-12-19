@@ -7,6 +7,9 @@ import { settings } from './settings';
 
 type Ctx = AudioContext;
 
+/** What the floor sounds like (client/themes.ts picks one per map; crates and blocks override it). */
+export type StepSurface = 'concrete' | 'metal' | 'wood' | 'sand' | 'snow' | 'wet';
+
 class Sfx {
   private ctx: Ctx | null = null;
   private master!: GainNode;
@@ -119,7 +122,10 @@ class Sfx {
   }
 
   empty(): void { this.burst(0.03, 0.5, 0, 'bandpass', 2200, 1500, 3); this.tone(900, 500, 0.03, 0.12, 0, 'square'); }
-  draw(): void { this.burst(0.07, 0.35, 0, 'bandpass', 1000, 1900, 1.5); this.tone(280, 380, 0.05, 0.12, 0, 'square'); }
+  draw(knife = false): void {
+    if (knife) { this.burst(0.16, 0.35, 0, 'highpass', 3200, 5200, 1.2); this.tone(2400, 3600, 0.14, 0.1, 0, 'sine'); this.burst(0.05, 0.3, 0, 'bandpass', 1800, 900, 2.5, 0.12); return; }
+    this.burst(0.07, 0.35, 0, 'bandpass', 1000, 1900, 1.5); this.tone(280, 380, 0.05, 0.12, 0, 'square');
+  }
 
   /** Hit confirmation: a short tick, higher for a headshot. */
   hit(head: boolean): void {
@@ -131,7 +137,63 @@ class Sfx {
   death(): void { this.tone(220, 40, 0.7, 0.55, 0, 'sawtooth'); this.burst(0.5, 0.3, 0, 'lowpass', 600, 80, 0.7); }
   jump(): void { this.burst(0.1, 0.18, 0, 'bandpass', 500, 900, 0.8); }
   land(power: number): void { this.burst(0.12, 0.2 + 0.4 * power, 0, 'lowpass', 500, 120, 0.8); this.tone(90, 45, 0.1, 0.25 * power, 0); }
-  step(): void { this.burst(0.06, 0.11, 0, 'lowpass', 700 + Math.random() * 300, 200, 0.8); }
+  /**
+   * One footstep. The sound depends on the ground (`surface`), how you move (running is louder and
+   * harder, crouching is soft) and, for other players, how far away they are (`vol` 0..1) and on
+   * which side (`pan`). Each step is a heel strike followed a moment later by the toe.
+   */
+  step(o: { surface: StepSurface; vol?: number; pan?: number; crouch?: boolean; sprint?: boolean }): void {
+    if (!this.ctx) return;
+    const pan = o.pan ?? 0;
+    const k = (o.vol ?? 1) * (o.crouch ? 0.4 : o.sprint ? 1.45 : 1) * 0.55;
+    if (k < 0.01) return;
+    const r = 0.88 + Math.random() * 0.26;           // a little variation, so steps don't sound like a loop
+    const hard = o.sprint ? 1.25 : 1;
+    switch (o.surface) {
+      case 'concrete':
+        this.burst(0.07, 0.5 * k, pan, 'bandpass', 950 * r, 330, 0.9);
+        this.tone(105 * r, 52, 0.09, 0.5 * k * hard, pan);
+        this.burst(0.03, 0.22 * k, pan, 'highpass', 3200 * r, 2200, 0.7, 0.002);
+        this.burst(0.045, 0.3 * k, pan, 'bandpass', 1500 * r, 700, 1.1, 0.07);
+        break;
+      case 'metal':
+        this.burst(0.06, 0.5 * k, pan, 'bandpass', 1900 * r, 900, 2.2);
+        this.tone(430 * r, 300, 0.12, 0.2 * k, pan, 'triangle');
+        this.tone(1180 * r, 900, 0.08, 0.08 * k, pan, 'sine', 0.003);
+        this.tone(88 * r, 50, 0.08, 0.35 * k * hard, pan);
+        this.burst(0.04, 0.25 * k, pan, 'bandpass', 2300 * r, 1400, 2, 0.07);
+        break;
+      case 'wood':
+        this.tone(170 * r, 105, 0.1, 0.5 * k * hard, pan, 'triangle');
+        this.burst(0.06, 0.4 * k, pan, 'bandpass', 720 * r, 380, 1.4);
+        this.burst(0.04, 0.22 * k, pan, 'bandpass', 900 * r, 500, 1.4, 0.07);
+        break;
+      case 'sand':
+        this.burst(0.15, 0.42 * k, pan, 'lowpass', 1000 * r, 260, 0.6);
+        this.burst(0.12, 0.16 * k, pan, 'highpass', 3600, 2200, 0.6, 0.012);
+        this.tone(75 * r, 48, 0.08, 0.22 * k * hard, pan);
+        this.burst(0.1, 0.25 * k, pan, 'lowpass', 900 * r, 300, 0.6, 0.08);
+        break;
+      case 'snow':
+        for (let i = 0; i < 4; i++) this.burst(0.03 + Math.random() * 0.02, (0.34 - i * 0.04) * k, pan, 'highpass', 2600 + Math.random() * 1200, 1800, 0.9, i * 0.018 + Math.random() * 0.01);
+        this.burst(0.12, 0.3 * k, pan, 'lowpass', 700 * r, 220, 0.6);
+        this.tone(70 * r, 46, 0.09, 0.2 * k * hard, pan);
+        break;
+      case 'wet':
+        this.burst(0.11, 0.42 * k, pan, 'bandpass', 650 * r, 1700, 1.0);
+        this.burst(0.06, 0.3 * k, pan, 'highpass', 3000 * r, 2000, 0.8, 0.01);
+        this.tone(98 * r, 50, 0.09, 0.4 * k * hard, pan);
+        this.burst(0.08, 0.22 * k, pan, 'bandpass', 900 * r, 1900, 1.0, 0.075);
+        break;
+    }
+  }
+  /** The knife hits something: a flat thud for a body, a bright tick for a wall. */
+  stab(wall: boolean): void {
+    if (wall) { this.burst(0.05, 0.5, 0, 'bandpass', 2600, 1200, 2); this.tone(900, 620, 0.06, 0.15, 0, 'triangle'); }
+    else { this.burst(0.1, 0.55, 0, 'lowpass', 1400, 300, 0.8); this.tone(120, 60, 0.12, 0.5, 0); }
+  }
+  /** A tick while the match is about to start (the last one is higher). */
+  countdown(last: boolean): void { this.tone(last ? 1175 : 880, last ? 1175 : 880, last ? 0.22 : 0.09, 0.22, 0, 'square'); }
   spawn(): void { this.tone(300, 600, 0.25, 0.14, 0, 'triangle'); }
   click(): void { this.tone(800, 700, 0.03, 0.1, 0, 'square'); }
   roundStart(): void { this.tone(440, 440, 0.12, 0.25, 0, 'square'); this.tone(660, 660, 0.12, 0.25, 0, 'square', 0.14); this.tone(880, 880, 0.3, 0.25, 0, 'square', 0.28); }

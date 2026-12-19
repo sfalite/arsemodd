@@ -158,13 +158,28 @@ export class Fx {
     l.light.position.copy(pos); l.i = big ? 38 : 22; l.light.intensity = l.i;
   }
 
+  /** How many tracers and bullet holes are alive (a test hook). */
+  active(): { tracers: number; decals: number } {
+    return { tracers: this.tracers.filter((t) => t.on).length, decals: this.decals.filter((d) => d.on).length };
+  }
+
+  /** Removes everything in flight (the map changed). */
+  clear(): void {
+    for (const tr of this.tracers) { tr.on = false; tr.mesh.visible = false; }
+    for (const d of this.decals) { d.on = false; d.mesh.visible = false; }
+    for (const f of this.flashes) { f.t = 0; f.sprite.visible = false; }
+    for (const l of this.lights) { l.i = 0; l.light.intensity = 0; }
+  }
+
   update(dt: number): void {
     for (const tr of this.tracers) {
       if (!tr.on) continue;
       tr.t += dt;
-      const head = Math.min(tr.len, tr.speed * tr.t);
-      const tail = Math.max(0, head - tr.seg);
+      // The streak flies on past the target until its tail has reached it, then it is gone.
+      const flown = tr.speed * tr.t;
+      const tail = Math.min(tr.len, Math.max(0, flown - tr.seg));
       if (tail >= tr.len - 0.01) { tr.on = false; tr.mesh.visible = false; continue; }
+      const head = Math.min(tr.len, flown);
       const length = Math.max(0.02, head - tail);
       const mid = (head + tail) / 2;
       tr.mesh.position.set(tr.from.x + tr.dir.x * mid, tr.from.y + tr.dir.y * mid, tr.from.z + tr.dir.z * mid);

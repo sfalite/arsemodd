@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three';
 import { PLAYER_CENTER_Y, TICK_RATE } from '../config';
-import type { Player } from '../sim';
+import { heldIndex, type Player } from '../sim';
 import { WEAPONS } from '../weapons';
 import { buildGun, type GunModel } from './guns';
 
@@ -25,7 +25,12 @@ export function colorOf(id: string): number {
 
 interface Av {
   root: any;
+  /** Everything above the legs: it sinks when the player crouches and leans when they run. */
+  upper: any;
   aim: any;
+  armL: any[];
+  crouchT: number;
+  sprintT: number;
   head: any;
   legL: any;
   legR: any;
@@ -83,41 +88,43 @@ export class Avatars {
     this.mesh(legR, 0.19, 0.12, 0.28, 0, -0.84, -0.03, vest);
     root.add(legL, legR);
 
-    this.mesh(root, 0.46, 0.56, 0.27, 0, 1.18, 0, shirt);
-    this.mesh(root, 0.48, 0.34, 0.29, 0, 1.24, 0, vest);        // plate carrier
-    this.mesh(root, 0.46, 0.12, 0.27, 0, 0.93, 0, pants);       // belt
+    const upper = new THREE.Group(); root.add(upper);
+    this.mesh(upper, 0.46, 0.56, 0.27, 0, 1.18, 0, shirt);
+    this.mesh(upper, 0.48, 0.34, 0.29, 0, 1.24, 0, vest);       // plate carrier
+    this.mesh(upper, 0.46, 0.12, 0.27, 0, 0.93, 0, pants);      // belt
 
-    const head = new THREE.Group(); head.position.set(0, 1.5, 0); root.add(head);
+    const head = new THREE.Group(); head.position.set(0, 1.5, 0); upper.add(head);
     this.mesh(head, 0.2, 0.22, 0.22, 0, 0.11, 0, skin);
     this.mesh(head, 0.25, 0.1, 0.27, 0, 0.22, 0, helmet);
     this.mesh(head, 0.19, 0.06, 0.03, 0, 0.14, -0.115, visor);
     this.mesh(head, 0.07, 0.06, 0.07, 0, -0.03, 0, skin);       // neck
 
-    const aim = new THREE.Group(); aim.position.set(0, 1.38, 0); root.add(aim);
+    const aim = new THREE.Group(); aim.position.set(0, 1.38, 0); upper.add(aim);
     const mount = new THREE.Group(); mount.position.set(0.17, -0.12, -0.36); aim.add(mount);
     this.mesh(aim, 0.1, 0.1, 0.46, 0.2, -0.1, -0.16, shirt).rotation.y = -0.12;       // right arm
-    this.mesh(aim, 0.1, 0.1, 0.52, 0.0, -0.13, -0.3, shirt).rotation.y = 0.32;        // left arm
+    const lArm = this.mesh(aim, 0.1, 0.1, 0.52, 0.0, -0.13, -0.3, shirt); lArm.rotation.y = 0.32;  // left arm
     this.mesh(aim, 0.09, 0.09, 0.08, 0.15, -0.1, -0.38, skin);                        // right hand
-    this.mesh(aim, 0.09, 0.09, 0.08, -0.08, -0.14, -0.55, skin);                      // left hand
+    const lHand = this.mesh(aim, 0.09, 0.09, 0.08, -0.08, -0.14, -0.55, skin);        // left hand
 
     const shield = new THREE.Mesh(G.shield, new THREE.MeshBasicMaterial({ color: 0x38d6ff, transparent: true, opacity: 0.16, depthWrite: false, blending: THREE.AdditiveBlending }));
     shield.position.y = 0.95; shield.scale.set(0.8, 1, 0.8); shield.visible = false;
-    root.add(shield);
+    upper.add(shield);
 
     const tagCanvas = document.createElement('canvas'); tagCanvas.width = 256; tagCanvas.height = 72;
     const tagTex = new THREE.CanvasTexture(tagCanvas); tagTex.colorSpace = THREE.SRGBColorSpace;
     const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: tagTex, transparent: true, depthWrite: false, fog: false }));
     tag.scale.set(1.15, 0.324, 1); tag.position.y = 2.18;
-    root.add(tag);
+    upper.add(tag);
 
     this.group.add(root);
-    return { root, aim, head, legL, legR, mount, gun: null, weapon: -1, bodyMats: [shirt, skin, helmet, pants, vest], shield, tag, tagKey: '', tagCanvas, tagTex, phase: 0, flash: 0, kick: 0, lastHurt: 0, lastFired: 0, deadSince: -1 };
+    return { root, upper, aim, armL: [lArm, lHand], crouchT: 0, sprintT: 0, head, legL, legR, mount, gun: null, weapon: -1, bodyMats: [shirt, skin, helmet, pants, vest], shield, tag, tagKey: '', tagCanvas, tagTex, phase: 0, flash: 0, kick: 0, lastHurt: 0, lastFired: 0, deadSince: -1 };
   }
 
   private setGun(av: Av, weapon: number): void {
     if (av.gun) av.mount.remove(av.gun.group);
     const w = WEAPONS[weapon];
     av.gun = buildGun(w.id);
+    for (const a of av.armL) a.visible = av.gun.reload !== 'none';
     av.mount.add(av.gun.group);
     av.gun.group.position.set(-av.gun.rhand[0], -av.gun.rhand[1], -av.gun.rhand[2]);
     av.weapon = weapon;
@@ -158,7 +165,8 @@ export class Avatars {
       seen.add(id);
       let av = this.map.get(id);
       if (!av) { av = this.create(id); this.map.set(id, av); }
-      if (av.weapon !== p.weapon) this.setGun(av, p.weapon);
+      const held = heldIndex(p);
+      if (av.weapon !== held) this.setGun(av, held);
 
       const sinceDeath = p.alive ? -1 : (tickNow - p.deadAt) / TICK_RATE;
       av.root.visible = p.alive || sinceDeath < 3.2;
@@ -182,17 +190,26 @@ export class Avatars {
       av.root.scale.setScalar(1);
 
       // Pose: aim pivots with the pitch, legs swing with the speed.
-      av.aim.rotation.x = p.pitch;
+      const ck = Math.min(1, dt * 12);
+      av.crouchT += ((p.crouch ? 1 : 0) - av.crouchT) * ck;
+      av.sprintT += ((p.sprinting ? 1 : 0) - av.sprintT) * ck;
+      const c = av.crouchT, sp = av.sprintT;
+      // Crouching: the body sinks and the legs shorten. Running: a forward lean, the weapon held low.
+      av.upper.position.y = -0.4 * c;
+      av.upper.rotation.x = -0.12 * sp - 0.1 * c;
+      av.legL.position.y = av.legR.position.y = 0.9 - 0.4 * c;
+      av.legL.scale.y = av.legR.scale.y = 1 - 0.38 * c;
+      av.aim.rotation.x = p.pitch * (1 - 0.6 * sp) - 0.55 * sp;
       av.head.rotation.x = p.pitch * 0.7;
       const stride = Math.min(1, p.speed / 6.5);
       av.phase += dt * (3 + p.speed * 1.5);
       if (p.grounded) {
-        const s = Math.sin(av.phase) * 0.9 * stride;
+        const s = Math.sin(av.phase) * (0.9 - 0.3 * c) * stride;
         av.legL.rotation.x = s; av.legR.rotation.x = -s;
       } else {
         av.legL.rotation.x = -0.5; av.legR.rotation.x = 0.35;
       }
-      av.root.position.y += p.grounded ? Math.abs(Math.sin(av.phase)) * 0.03 * stride : 0;
+      av.root.position.y += p.grounded ? Math.abs(Math.sin(av.phase)) * 0.03 * stride * (1 - c) : 0;
 
       // Firing kick and getting hurt.
       if (p.firedAt > av.lastFired) { av.kick = 1; }
@@ -201,7 +218,7 @@ export class Avatars {
       av.lastHurt = p.hurtAt;
       av.kick = Math.max(0, av.kick - dt * 9);
       av.flash = Math.max(0, av.flash - dt * 4);
-      const w = WEAPONS[p.weapon];
+      const w = WEAPONS[held];
       av.mount.position.set(0.17, -0.12, -0.36 + av.kick * (w.melee ? -0.16 : 0.05));
       const reloading = p.reloadEnd > tickNow;
       av.mount.rotation.x = reloading ? -0.55 : av.kick * (w.melee ? 0.6 : 0.12);
@@ -213,6 +230,7 @@ export class Avatars {
       // Name tag: only close enough to read, and the walls hide it.
       const dx = p.x - camPos.x, dz = p.z - camPos.z;
       av.tag.visible = dx * dx + dz * dz < 40 * 40;
+      av.tag.position.y = 2.18;
       if (av.tag.visible) this.drawTag(av, p.name, p.hp);
     }
     for (const [id, av] of this.map) {
