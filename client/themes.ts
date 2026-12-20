@@ -5,7 +5,7 @@
 import type { StepSurface } from './audio';
 import type { SurfaceRecipe } from './textures';
 
-export type Role = 'floor' | 'wall' | 'tower' | 'block' | 'crate' | 'outer';
+export type Role = 'floor' | 'wall' | 'tower' | 'block' | 'crate' | 'outer' | 'house' | 'roof' | 'indoor';
 
 export interface Surface {
   recipe: SurfaceRecipe;
@@ -54,6 +54,10 @@ const FOUNDRY: Theme = {
     block: { recipe: { gen: 'bricks', p: { colors: [[196, 170, 120], [184, 156, 108], [206, 182, 132]], rows: 4, cols: 2, mortar: 0.06, wobble: 0.015, mortarColor: [176, 158, 126] } }, across: 2, up: 2, normal: 1.2 },
     crate: { recipe: { gen: 'planks', size: 256, p: { base: [160, 116, 66] } }, across: 1, up: 1, normal: 1.2 },
     outer: { recipe: { gen: 'corrugated', p: { base: [96, 112, 134], ribs: 24, rustLow: 0.8 } }, across: 6, up: 9, normal: 1.2 },
+    // Workshops: painted sheet-metal walls, dark plate roofs, plank floors.
+    house: { recipe: { gen: 'corrugated', p: { base: [176, 184, 192], ribs: 16, rustLow: 0.5 } }, across: 3, up: 3, normal: 1.3 },
+    roof: { recipe: { gen: 'plates', p: { base: [74, 84, 98], cols: 2, rows: 2, metal: 0.3, rust: 0.4 } }, across: 3, up: 3, normal: 1.1 },
+    indoor: { recipe: { gen: 'boards', size: 256, p: { base: [118, 92, 62], rows: 8 } }, across: 2, up: 2, normal: 1.1 },
   },
   lights: [],
   weather: 'none',
@@ -76,6 +80,10 @@ const DUST: Theme = {
     block: { recipe: { gen: 'concrete', p: { base: [204, 190, 164], panelsX: 2, panelsY: 2, stainColor: [150, 120, 80] } }, across: 2, up: 2, normal: 1.1 },
     crate: { recipe: { gen: 'planks', size: 256, p: { base: [190, 150, 98] } }, across: 1, up: 1, normal: 1.2 },
     outer: { recipe: { gen: 'bricks', p: { colors: [[198, 160, 108], [184, 144, 96], [210, 172, 120], [170, 132, 88]], rows: 12, cols: 3, mortar: 0.04, wobble: 0.04, mortarColor: [160, 138, 104] } }, across: 6, up: 9, normal: 1.5 },
+    // Adobe houses: pale plaster, plank roofs, hard floors.
+    house: { recipe: { gen: 'concrete', p: { base: [230, 208, 168], panelsX: 1, panelsY: 1, stainColor: [176, 140, 96] } }, across: 3, up: 3, normal: 1.0 },
+    roof: { recipe: { gen: 'boards', size: 256, p: { base: [150, 104, 64], rows: 6 } }, across: 2, up: 2, normal: 1.2 },
+    indoor: { recipe: { gen: 'concrete', p: { base: [196, 170, 130], panelsX: 2, panelsY: 2, stainColor: [140, 110, 76] } }, across: 2, up: 2, normal: 1.0 },
   },
   lights: [],
   weather: 'dust',
@@ -98,6 +106,10 @@ const NEON: Theme = {
     block: { recipe: { gen: 'corrugated', p: { base: [214, 216, 224], ribs: 12, door: true } }, across: 2, up: 2, normal: 1.4, tints: [0x1f8f8a, 0xd1a02a, 0x7a3fc0, 0x3a62c8, 0xc24a2a] },
     crate: { recipe: { gen: 'planks', size: 256, p: { base: [118, 88, 58], rough: 0.8 } }, across: 1, up: 1, normal: 1.2 },
     outer: { recipe: { gen: 'plates', p: { base: [36, 40, 54], cols: 3, rows: 3, metal: 0.3, stripe: [255, 50, 170], rust: 0.3 } }, across: 6, up: 9, normal: 1.1 },
+    // Warehouses and offices: dark panels with a cyan line, black roofs, concrete floors.
+    house: { recipe: { gen: 'plates', p: { base: [92, 100, 130], cols: 2, rows: 2, metal: 0.4, stripe: [34, 216, 255], rust: 0.15 } }, across: 3, up: 3, normal: 1.1 },
+    roof: { recipe: { gen: 'plates', p: { base: [30, 34, 46], cols: 3, rows: 3, metal: 0.5, rust: 0.2 } }, across: 3, up: 3, normal: 1.0 },
+    indoor: { recipe: { gen: 'concrete', p: { base: [104, 106, 126], panelsX: 2, panelsY: 2, stripe: [255, 60, 190] } }, across: 2, up: 2, normal: 1.0 },
   },
   lights: [
     { fx: 0.25, fz: 0.25, y: 6.5, color: 0xff2fa6, intensity: 300, distance: 46 },
@@ -105,6 +117,8 @@ const NEON: Theme = {
     { fx: 0.25, fz: 0.75, y: 6.5, color: 0x22d8ff, intensity: 300, distance: 46 },
     { fx: 0.75, fz: 0.75, y: 6.5, color: 0xff2fa6, intensity: 300, distance: 46 },
     { fx: 0.5, fz: 0.5, y: 8, color: 0x9a6bff, intensity: 360, distance: 40 },
+    { fx: 0.5, fz: 0.12, y: 6.5, color: 0x22d8ff, intensity: 300, distance: 46 },
+    { fx: 0.5, fz: 0.88, y: 6.5, color: 0xff2fa6, intensity: 300, distance: 46 },
   ],
   weather: 'rain',
   steps: 'wet',
@@ -126,6 +140,10 @@ const FROST: Theme = {
     block: { recipe: { gen: 'plates', p: { base: [92, 116, 138], cols: 2, rows: 1, metal: 0.2, frost: 0.85, rust: 0.2 } }, across: 2, up: 2, normal: 1.1 },
     crate: { recipe: { gen: 'planks', size: 256, p: { base: [140, 110, 78], frost: 0.85 } }, across: 1, up: 1, normal: 1.2 },
     outer: { recipe: { gen: 'concrete', p: { base: [72, 84, 100], panelsX: 3, panelsY: 4, frost: 0.9 } }, across: 6, up: 9, normal: 1.2 },
+    // Cabins: timber walls, snow-covered roofs, plank floors.
+    house: { recipe: { gen: 'boards', size: 256, p: { base: [132, 92, 58], frost: 0.35, rows: 6 } }, across: 2, up: 2, normal: 1.3 },
+    roof: { recipe: { gen: 'snow', p: { base: [240, 245, 252] } }, across: 3, up: 3, normal: 0.8 },
+    indoor: { recipe: { gen: 'boards', size: 256, p: { base: [112, 82, 54], rows: 8 } }, across: 2, up: 2, normal: 1.1 },
   },
   lights: [],
   weather: 'snow',

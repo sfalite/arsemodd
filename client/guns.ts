@@ -25,8 +25,13 @@ export interface GunModel {
   /** Where the gun sits in first person, from the hip and when aiming (camera space). */
   hip: [number, number, number];
   ads: [number, number, number];
-  /** Reload style: 'mag' swaps a magazine, 'pump' cycles the action, 'bolt' works a bolt. */
-  reload: 'mag' | 'pump' | 'bolt' | 'none';
+  /** Reload style: 'mag' swaps a magazine, 'pump' cycles the action, 'bolt' works a bolt, 'cylinder' swings out a
+   * revolver's cylinder and refills it, 'rocket' slides a new rocket into the front of the tube. */
+  reload: 'mag' | 'pump' | 'bolt' | 'cylinder' | 'rocket' | 'none';
+  /** The part of `mag` that spins (the cylinder's chambers) while it is being reloaded. */
+  spinner?: any;
+  /** Glass of a red-dot sight or optic: hidden while aiming through it (it would block the view), shown again after. */
+  lenses?: any[];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -48,6 +53,8 @@ const SURFS: Record<string, SurfDef> = {
   blade: { recipe: { gen: 'steelblade', size: 256 }, tile: 0.2, normal: 0.5 },
   rubber: { recipe: { gen: 'rubber', size: 256 }, tile: 0.06, normal: 1.0 },
   brass: { recipe: { gen: 'brass', size: 256 }, tile: 0.1, normal: 0.5 },
+  olive: { recipe: { gen: 'polymer', size: 256, p: { base: [70, 84, 48] } }, tile: 0.1, normal: 0.9 },
+  oliveDark: { recipe: { gen: 'polymer', size: 256, p: { base: [44, 54, 34] } }, tile: 0.1, normal: 0.9 },
 };
 
 const matCache = new Map<string, any>();
@@ -183,11 +190,11 @@ function marker(parent: any, x: number, y: number, z: number): any {
   return o;
 }
 
-/** A dark disc: the hole at the end of a barrel. */
-function bore(parent: any, r: number, x: number, y: number, z: number): void {
+/** A dark disc: the hole at the end of a barrel (it faces forward, or backward when `back` is set). */
+function bore(parent: any, r: number, x: number, y: number, z: number, back = false): void {
   const m = new THREE.Mesh(cached(`bore|${r}`, () => new THREE.CircleGeometry(r, 14)), plains().black);
   m.position.set(x, y, z);
-  m.rotation.y = Math.PI;
+  m.rotation.y = back ? 0 : Math.PI;
   parent.add(m);
 }
 
@@ -278,7 +285,7 @@ function smg(): GunModel {
   box(sight, 0.004, 0.032, 0.068, 0.0165, 0.07, -0.09, alu);
   box(sight, 0.004, 0.032, 0.068, -0.0165, 0.07, -0.09, alu);
   box(sight, 0.037, 0.005, 0.068, 0, 0.0875, -0.09, alu);
-  box(sight, 0.028, 0.03, 0.003, 0, 0.07, -0.1215, P.glass);
+  const lens = box(sight, 0.028, 0.03, 0.003, 0, 0.07, -0.1215, P.glass);
   box(sight, 0.0035, 0.0035, 0.001, 0, 0.07, -0.123, P.dot);
   cylY(sight, 0.0045, 0.01, 0.0175, 0.092, -0.07, steel, 8);
   // Magazine: a curved stick.
@@ -286,7 +293,7 @@ function smg(): GunModel {
   ext(mag, 'smg-mag', [[-0.054, -0.03], [-0.093, -0.03], [-0.101, -0.1], [-0.112, -0.2], [-0.07, -0.2], [-0.064, -0.1]], 0.026, dark, 0.0015);
   box(mag, 0.028, 0.008, 0.046, 0, -0.204, -0.0915, P.accent);
   for (let i = 0; i < 3; i++) box(mag, 0.0272, 0.003, 0.04, 0, -0.07 - i * 0.03, -0.083 - i * 0.004, silver);
-  return { group: g, muzzle: marker(g, 0, 0.002, -0.5), mag, slide, slideTravel: 0.03, rhand: [0, -0.07, 0.034], lhand: [0, -0.078, -0.245], hip: [0.125, -0.112, -0.42], ads: [0, -0.077, -0.28], reload: 'mag' };
+  return { group: g, muzzle: marker(g, 0, 0.002, -0.5), mag, slide, slideTravel: 0.03, rhand: [0, -0.07, 0.034], lhand: [0, -0.078, -0.245], hip: [0.125, -0.112, -0.42], ads: [0, -0.077, -0.28], reload: 'mag', lenses: [lens] };
 }
 
 function shotgun(): GunModel {
@@ -368,7 +375,7 @@ function rifle(): GunModel {
   box(g, 0.03, 0.014, 0.074, 0, 0.0585, -0.04, dark);
   cyl(g, 0.0205, 0.11, 0, 0.082, -0.04, alu, 18);
   cone(g, 0.0245, 0.0205, 0.024, 0, 0.082, -0.107, alu, 18);
-  cyl(g, 0.0222, 0.004, 0, 0.082, -0.1215, P.glass, 18);
+  const lens = cyl(g, 0.0222, 0.004, 0, 0.082, -0.1215, P.glass, 18);
   box(g, 0.004, 0.004, 0.001, 0, 0.082, -0.1245, P.dot);
   cylY(g, 0.0075, 0.012, 0, 0.1055, -0.05, silver, 10);
   cylX(g, 0.0075, 0.012, 0.0225, 0.083, -0.05, silver, 10);
@@ -384,7 +391,7 @@ function rifle(): GunModel {
   const mag = new THREE.Group(); g.add(mag);
   ext(mag, 'rf-mag', [[-0.052, -0.05], [-0.095, -0.05], [-0.105, -0.1], [-0.125, -0.15], [-0.152, -0.192], [-0.108, -0.192], [-0.084, -0.15], [-0.064, -0.1]], 0.028, dark, 0.0015);
   ext(mag, 'rf-magplate', [[-0.104, -0.19], [-0.154, -0.19], [-0.154, -0.198], [-0.104, -0.198]], 0.03, P.accent, 0.001);
-  return { group: g, muzzle: marker(g, 0, 0.008, -0.63), mag, slide: bolt, slideTravel: 0.04, rhand: [0, -0.07, 0.034], lhand: [0, -0.04, -0.27], hip: [0.135, -0.118, -0.44], ads: [0, -0.089, -0.3], reload: 'mag' };
+  return { group: g, muzzle: marker(g, 0, 0.008, -0.63), mag, slide: bolt, slideTravel: 0.04, rhand: [0, -0.07, 0.034], lhand: [0, -0.04, -0.27], hip: [0.135, -0.118, -0.44], ads: [0, -0.089, -0.3], reload: 'mag', lenses: [lens] };
 }
 
 function sniper(): GunModel {
@@ -446,6 +453,117 @@ function sniper(): GunModel {
   return { group: g, muzzle: marker(g, 0, 0.012, -1.08), mag, slide: bolt, slideTravel: 0.085, rhand: [0, -0.07, 0.035], lhand: [0, -0.07, -0.32], hip: [0.145, -0.125, -0.48], ads: [0, -0.108, -0.26], reload: 'bolt' };
 }
 
+function revolver(): GunModel {
+  const P = plains();
+  const steel = surf('steel'), dark = surf('steelDark'), silver = surf('silver'), wood = surf('walnut'), brass = surf('brass');
+  const g = new THREE.Group();
+  // Frame: top strap, the window for the cylinder and the trigger guard (with its opening cut out).
+  ext(g, 'rev-frame', [[0.05, 0.046], [0.02, 0.054], [-0.095, 0.054], [-0.095, 0.0], [-0.08, -0.012], [-0.075, -0.05], [-0.05, -0.062], [-0.01, -0.056], [0.0, -0.045], [0.02, -0.01], [0.05, 0.0]],
+    0.026, dark, 0.0015, [[[-0.065, -0.02], [-0.066, -0.043], [-0.05, -0.054], [-0.016, -0.049], [-0.009, -0.03], [-0.02, -0.02]]]);
+  // Walnut grip with a brass medallion on each side and a lanyard ring.
+  ext(g, 'rev-grip', [[0.012, -0.012], [0.05, -0.005], [0.078, -0.112], [0.062, -0.13], [0.02, -0.126], [0.0, -0.058]], 0.032, wood, 0.003);
+  for (const s of [-1, 1]) cylX(g, 0.007, 0.002, s * 0.0165, -0.045, 0.042, brass, 12);
+  put(g, cached('rev-ring', () => new THREE.TorusGeometry(0.006, 0.0013, 6, 12)), silver, 0, -0.128, 0.066, Math.PI / 2);
+  // Trigger.
+  box(g, 0.006, 0.02, 0.005, 0, -0.03, -0.03, silver, 0.45);
+  // Barrel with a top rib, the ejector-rod shroud underneath, a ramp front sight and a crowned muzzle.
+  cyl(g, 0.0135, 0.215, 0, 0.032, -0.2, steel, 18);
+  box(g, 0.008, 0.007, 0.215, 0, 0.0472, -0.2, dark);
+  cyl(g, 0.0102, 0.17, 0, 0.0, -0.19, dark, 14);
+  box(g, 0.016, 0.014, 0.02, 0, 0.005, -0.1, dark);
+  cyl(g, 0.0148, 0.006, 0, 0.032, -0.3, silver, 18);
+  bore(g, 0.0082, 0, 0.032, -0.3032);
+  box(g, 0.0056, 0.011, 0.022, 0, 0.0535, -0.275, dark);
+  box(g, 0.003, 0.005, 0.0012, 0, 0.0565, -0.2862, P.accent);
+  // Adjustable rear sight with a notch, and the cylinder release latch.
+  box(g, 0.02, 0.01, 0.012, 0, 0.0595, -0.018, dark);
+  box(g, 0.006, 0.006, 0.0014, 0, 0.0625, -0.0116, P.black);
+  box(g, 0.0125, 0.0035, 0.0125, 0, 0.0648, -0.018, dark);
+  box(g, 0.004, 0.01, 0.016, -0.0145, 0.016, 0.022, silver);
+  // Hammer (the part that moves when you fire).
+  const hammer = new THREE.Group(); g.add(hammer);
+  box(hammer, 0.009, 0.024, 0.011, 0, 0.052, 0.046, dark, -0.5);
+  box(hammer, 0.0092, 0.005, 0.016, 0, 0.0635, 0.0545, rubberLike(), -0.5);
+  // The cylinder: six chambers, flutes, and a spinning part inside (the group moves when it is swung out).
+  const mag = new THREE.Group(); g.add(mag);
+  const spin = new THREE.Group(); spin.position.set(0, 0.012, -0.03); mag.add(spin);
+  cyl(spin, 0.0292, 0.056, 0, 0, 0, silver, 24);
+  cyl(spin, 0.0302, 0.006, 0, 0, 0.026, steel, 24);
+  cyl(spin, 0.0302, 0.006, 0, 0, -0.026, steel, 24);
+  cyl(spin, 0.0112, 0.058, 0, 0, 0, dark, 10);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const cx = Math.sin(a) * 0.0185, cy = Math.cos(a) * 0.0185;
+    bore(spin, 0.0072, cx, cy, -0.0285);
+    box(spin, 0.0064, 0.0021, 0.034, Math.sin(a) * 0.0293, Math.cos(a) * 0.0293, -0.0, P.black).rotation.z = -a;
+    // The brass of a chambered round, visible from behind.
+    cyl(spin, 0.0066, 0.002, cx, cy, 0.0283, brass, 10);
+  }
+  return { group: g, muzzle: marker(g, 0, 0.032, -0.318), mag, slide: hammer, slideTravel: 0.012, spinner: spin, rhand: [0, -0.065, 0.03], lhand: [-0.012, -0.092, 0.036], hip: [0.115, -0.105, -0.38], ads: [0, -0.0745, -0.3], reload: 'cylinder' };
+}
+
+/** A matte black rubber for small details (shared). */
+function rubberLike(): any { return surf('rubber'); }
+
+function rpg(): GunModel {
+  const P = plains();
+  const steel = surf('steel'), dark = surf('steelDark'), silver = surf('silver'), wood = surf('wood'), rub = surf('rubber'), olive = surf('olive'), oliveDark = surf('oliveDark'), alu = surf('aluDark');
+  const g = new THREE.Group();
+  const Y = 0.05; // height of the tube's axis
+  // Launch tube: a long steel tube with the flared venturi at the back (where the blast leaves) and a funnel at the front.
+  cyl(g, 0.0215, 0.78, 0, Y, -0.19, dark, 24);
+  cone(g, 0.0215, 0.046, 0.12, 0, Y, 0.24, steel, 24);                 // rear venturi
+  cyl(g, 0.0375, 0.006, 0, Y, 0.3, steel, 24);
+  bore(g, 0.0345, 0, Y, 0.3032, true);
+  cone(g, 0.032, 0.0215, 0.05, 0, Y, -0.605, steel, 24);              // front funnel
+  cyl(g, 0.0325, 0.006, 0, Y, -0.632, steel, 24);
+  // Wooden heat shield: two halves with steel clamps.
+  cyl(g, 0.0285, 0.26, 0, Y, -0.17, wood, 20);
+  for (const z of [-0.04, -0.3]) cyl(g, 0.0298, 0.012, 0, Y, z, steel, 20);
+  // Receiver and trigger group under the tube, pistol grip, trigger guard and the cocking lever.
+  box(g, 0.034, 0.034, 0.13, 0, 0.012, -0.0, dark);
+  ext(g, 'rpg-grip', [[0.03, 0.0], [0.058, -0.112], [0.012, -0.118], [-0.004, 0.0]], 0.03, oliveDark, 0.002);
+  box(g, 0.011, 0.004, 0.06, 0, -0.04, -0.03, dark);
+  box(g, 0.011, 0.026, 0.004, 0, -0.027, -0.06, dark);
+  box(g, 0.006, 0.02, 0.006, 0, -0.03, -0.012, silver, 0.4);
+  box(g, 0.008, 0.012, 0.03, 0.021, 0.025, 0.03, silver);              // cocking lever
+  box(g, 0.012, 0.014, 0.012, 0, 0.034, 0.065, steel);                 // hammer housing
+  // Front grip: an olive polymer handle on a bracket.
+  box(g, 0.03, 0.022, 0.05, 0, 0.0, -0.205, dark);
+  ext(g, 'rpg-fgrip', [[0.016, 0.0], [0.02, -0.095], [-0.02, -0.095], [-0.016, 0.0]], 0.03, oliveDark, 0.003, [], 0, -0.011, -0.205);
+  for (let i = 0; i < 3; i++) box(g, 0.0305, 0.004, 0.036, 0, -0.04 - i * 0.02, -0.205, rub);
+  // Iron sights on top: a rear leaf with a notch and a front post (the optical sight sits on the left).
+  box(g, 0.03, 0.008, 0.03, 0, 0.0745, -0.085, dark);
+  box(g, 0.022, 0.016, 0.005, 0, 0.0865, -0.085, steel);
+  box(g, 0.005, 0.008, 0.006, 0, 0.0905, -0.0845, P.black);
+  box(g, 0.012, 0.01, 0.018, 0, 0.0765, -0.56, dark);
+  box(g, 0.0035, 0.02, 0.0035, 0, 0.0915, -0.56, dark);
+  box(g, 0.002, 0.003, 0.0012, 0, 0.1005, -0.56, P.accent);
+  // PGO-7 optical sight on a left-hand mount.
+  box(g, 0.016, 0.01, 0.07, -0.0185, 0.082, -0.1, steel);
+  const scope = new THREE.Group(); scope.position.set(-0.034, 0.1, -0.1); g.add(scope);
+  cyl(scope, 0.0165, 0.17, 0, 0, 0, alu, 18);
+  cone(scope, 0.0235, 0.0165, 0.04, 0, 0, -0.105, alu, 18);
+  const lensF = cyl(scope, 0.021, 0.004, 0, 0, -0.1265, P.glass, 18);
+  cone(scope, 0.0165, 0.02, 0.03, 0, 0, 0.1, alu, 18);
+  const lensR = cyl(scope, 0.0175, 0.003, 0, 0, 0.1165, P.glass, 18);
+  cylY(scope, 0.0075, 0.014, 0, 0.0195, 0.0, silver, 10);
+  // The rocket (PG-7V): a stabiliser stem inside the tube, a stepped neck, the bulbous warhead, the nose cone and the fuse.
+  const mag = new THREE.Group(); g.add(mag);
+  cyl(mag, 0.0118, 0.05, 0, Y, -0.63, oliveDark, 12);
+  cyl(mag, 0.0295, 0.05, 0, Y, -0.665, olive, 18);
+  cyl(mag, 0.0435, 0.13, 0, Y, -0.755, olive, 24);
+  cyl(mag, 0.0446, 0.012, 0, Y, -0.705, P.accent, 24);
+  cone(mag, 0.0085, 0.0435, 0.11, 0, Y, -0.875, olive, 24);
+  cyl(mag, 0.0085, 0.028, 0, Y, -0.944, silver, 12);
+  cyl(mag, 0.0095, 0.006, 0, Y, -0.96, dark, 12);
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    box(mag, 0.003, 0.02, 0.02, Math.sin(a) * 0.0235, Y + Math.cos(a) * 0.0235, -0.64, oliveDark).rotation.z = -a; // fins folded against the neck
+  }
+  return { group: g, muzzle: marker(g, 0, Y, -0.99), mag, slide: null, slideTravel: 0, rhand: [0, -0.065, 0.02], lhand: [0, -0.085, -0.205], hip: [0.15, -0.165, -0.42], ads: [0, -0.0905, -0.3], reload: 'rocket', lenses: [lensF, lensR] };
+}
+
 function knife(): GunModel {
   const blade = surf('blade'), dark = surf('steelDark'), rub = surf('rubber'), poly = surf('polymerTan'), silver = surf('silver');
   const g = new THREE.Group();
@@ -464,7 +582,7 @@ function knife(): GunModel {
   return { group: g, muzzle: marker(g, 0, 0, -0.25), mag: null, slide: null, slideTravel: 0, rhand: [0, 0, 0.03], lhand: [0, -0.4, 0.2], hip: [0.16, -0.12, -0.34], ads: [0.16, -0.12, -0.34], reload: 'none' };
 }
 
-const BUILDERS: Record<string, () => GunModel> = { pistol, smg, shotgun, rifle, sniper, knife };
+const BUILDERS: Record<string, () => GunModel> = { pistol, revolver, smg, shotgun, rifle, sniper, rpg, knife };
 
 /** A fresh model of the weapon with this id (geometry and materials are shared between copies). */
 export function buildGun(id: string): GunModel {

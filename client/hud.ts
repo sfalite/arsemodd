@@ -4,7 +4,7 @@
  * actually changed.
  */
 import { KILL_LIMIT, MAX_HP, MIN_PLAYERS, TICK_RATE } from '../config';
-import { BLOCK, CRATE, KIND_HEIGHT, MAPS, OUTER, TILE, TOWER, WALL } from '../maps';
+import { BLOCK, CRATE, HOUSE, HWALL, KIND_HEIGHT, MAPS, OUTER, TILE, TOWER, WALL } from '../maps';
 import { heldIndex, type FeedItem, type Player, type Round } from '../sim';
 import { KNIFE_INDEX, LADDER_LENGTH, WEAPONS } from '../weapons';
 
@@ -50,10 +50,11 @@ export interface HudData {
 
 /** Colours of each map's minimap: [floor, outer wall, wall, tower, block, crate]. */
 const MM_COLORS: Record<string, string[]> = {
-  foundry: ['#26303b', '#10151c', '#9a6552', '#3f9aa3', '#b99a5c', '#7b5a33'],
-  dust: ['#8a7650', '#4f3c28', '#caa874', '#a8764f', '#b8aa90', '#8a5f34'],
-  neon: ['#1b1b2a', '#0a0a12', '#5a5f72', '#c23a3a', '#2f6fc0', '#765530'],
-  frost: ['#7c8fa6', '#34404f', '#9db0c4', '#3a5370', '#5d7a96', '#8b6e4e'],
+  // ground, outer wall, wall, tower, block, crate, house wall, house floor
+  foundry: ['#26303b', '#10151c', '#9a6552', '#3f9aa3', '#b99a5c', '#7b5a33', '#c9d0d8', '#3d434d'],
+  dust: ['#8a7650', '#4f3c28', '#caa874', '#a8764f', '#b8aa90', '#8a5f34', '#f0dcb4', '#a48e64'],
+  neon: ['#1b1b2a', '#0a0a12', '#5a5f72', '#c23a3a', '#2f6fc0', '#765530', '#4fd0f0', '#2c2e44'],
+  frost: ['#7c8fa6', '#34404f', '#9db0c4', '#3a5370', '#5d7a96', '#8b6e4e', '#b0794c', '#6c5a48'],
 };
 
 export class Hud {
@@ -168,8 +169,11 @@ export class Hud {
     if (item.killer === meId) row.classList.add('mine');
     if (item.victim === meId) row.classList.add('me-dead');
     row.append(el('span', 'nm', item.killerName), el('span', 'wp', WEAPONS[item.weapon]?.name ?? ''));
-    if (item.head) row.append(el('span', 'hs', 'HEADSHOT'));
-    row.append(el('span', 'nm', item.victimName));
+    if (item.killer === item.victim) row.append(el('span', 'hs', 'SUICIDE')); // a rocket at your own feet
+    else {
+      if (item.head) row.append(el('span', 'hs', 'HEADSHOT'));
+      row.append(el('span', 'nm', item.victimName));
+    }
     const feed = $('feed');
     feed.appendChild(row);
     while (feed.children.length > 5) feed.firstElementChild!.remove();
@@ -250,7 +254,8 @@ export class Hud {
       this.text('mag', w.melee ? '—' : String(self.ammo));
       this.text('reserve', w.melee ? '' : '∞');
       this.cls('ammo', 'melee', !!w.melee);
-      this.cls('mag', 'low', !w.melee && self.ammo <= Math.ceil(w.mag * 0.25));
+      const lowAt = w.mag > 1 ? Math.ceil(w.mag * 0.25) : 0; // a one-shot launcher is never "low", only empty
+      this.cls('mag', 'low', !w.melee && self.ammo <= lowAt);
       const reloading = d.reload >= 0;
       this.cls('reload-bar', 'on', reloading);
       if (reloading) $('reload-fill').style.width = `${Math.round(d.reload * 100)}%`;
@@ -270,7 +275,7 @@ export class Hud {
       if (me && me.alive && active) {
         if (reloading) { msg = 'Reloading'; tone = 'warn'; }
         else if (!w.melee && self.ammo === 0) { msg = d.touch ? 'Reload' : 'Reload  [R]'; tone = 'bad'; }
-        else if (!w.melee && self.ammo <= Math.ceil(w.mag * 0.25)) { msg = 'Low ammo'; tone = 'warn'; }
+        else if (!w.melee && self.ammo <= lowAt) { msg = 'Low ammo'; tone = 'warn'; }
       }
       this.text('center-msg', msg);
       const cm = $('center-msg');
@@ -308,7 +313,7 @@ export class Hud {
     const dead = !!me && !me.alive && active;
     this.show('death', dead);
     if (dead && me) {
-      this.text('death-by', d.killerName ? `Killed by ${d.killerName}` : 'You were eliminated');
+      this.text('death-by', d.killerName ? `Killed by ${d.killerName}` : 'You blew yourself up');
       this.text('death-rs', `Respawning in ${Math.max(0, (me.respawnAt - d.tick) / TICK_RATE).toFixed(1)} s`);
     }
     const over = d.round.phase === 'over';
@@ -380,15 +385,24 @@ export class Hud {
         if ((tx + ty) % 2 === 0) { x.fillStyle = 'rgba(255,255,255,.035)'; x.fillRect(tx * TILE * S, ty * TILE * S, TILE * S, TILE * S); }
         continue;
       }
-      x.fillStyle = colors[k] ?? '#777';
+      x.fillStyle = k === HOUSE ? pal[7] : colors[k] ?? '#777';
       x.fillRect(tx * TILE * S, ty * TILE * S, TILE * S, TILE * S);
-      if (k !== OUTER) {
+      if (k !== OUTER && k !== HOUSE) {
         const h = KIND_HEIGHT[k];
         x.fillStyle = `rgba(255,255,255,${0.04 * h})`;
         x.fillRect(tx * TILE * S, ty * TILE * S, TILE * S, 3);
         x.fillStyle = 'rgba(0,0,0,.35)';
         x.fillRect(tx * TILE * S, (ty + 1) * TILE * S - 3, TILE * S, 3);
       }
+    }
+    // Houses: the walls (doors are the gaps, windows a pale line) and the furniture inside.
+    for (const b of m.boxes) {
+      if (b.y0) continue;
+      if (b.kind === HWALL) x.fillStyle = b.height >= 2 ? pal[6] : 'rgba(150,215,255,.9)';
+      else if (b.kind === CRATE) x.fillStyle = colors[CRATE];
+      else if (b.kind === BLOCK) x.fillStyle = colors[BLOCK];
+      else continue;
+      x.fillRect(b.x0 * S, b.z0 * S, (b.x1 - b.x0) * S, (b.z1 - b.z0) * S);
     }
     return c;
   }

@@ -31,6 +31,8 @@ export interface ViewState {
   alive: boolean;
   /** Running right now: the weapon is held low and angled across. */
   sprinting: boolean;
+  /** Rounds in the magazine (the RPG-7's rocket is only in the tube while there is one). */
+  ammo: number;
 }
 
 export class ViewModel {
@@ -144,7 +146,8 @@ export class ViewModel {
       this.holder.rotation.set(sc.pitch, sc.yaw, 0);
       this.flash.material.opacity = 0; this.flashLight.intensity = 0;
       if (gun.slide) gun.slide.position.z = 0;
-      if (gun.mag) { gun.mag.position.set(0, 0, 0); gun.mag.visible = true; }
+      if (gun.mag) { gun.mag.position.set(0, 0, 0); gun.mag.rotation.set(0, 0, 0); gun.mag.visible = true; }
+      if (gun.spinner) gun.spinner.rotation.z = 0;
       return;
     }
     const show = s.alive;
@@ -156,6 +159,7 @@ export class ViewModel {
     this.aimT += (want - this.aimT) * Math.min(1, dt * (w.scope ? 9 : 14));
     this.scoped = w.scope && this.aimT > 0.88;
     const a = this.aimT;
+    if (gun.lenses) for (const l of gun.lenses) l.visible = a < 0.2; // the sight's glass is out of the way while you look through it
 
     // Walking bob.
     const moving = s.grounded ? Math.min(1, s.speed / 6.5) : 0;
@@ -237,8 +241,22 @@ export class ViewModel {
       let out = 0;
       if (r >= 0 && gun.reload === 'mag') out = smooth(0.22, 0.4, r) - smooth(0.58, 0.76, r);
       else if (r >= 0 && gun.reload === 'bolt') out = 0;
-      gun.mag.position.set(0, -0.16 * out, 0.02 * out);
-      gun.mag.visible = !(r >= 0 && gun.reload === 'mag' && r > 0.4 && r < 0.5);
+      if (gun.reload === 'cylinder') {
+        // The cylinder swings out to the left, spins as it is refilled, and swings back.
+        const swing = r >= 0 ? smooth(0.12, 0.28, r) - smooth(0.78, 0.9, r) : 0;
+        gun.mag.position.set(-0.05 * swing, -0.012 * swing, 0.0);
+        gun.mag.rotation.set(0, 0.5 * swing, 0.3 * swing);
+        if (gun.spinner) gun.spinner.rotation.z = r >= 0 ? smooth(0.32, 0.7, r) * Math.PI * 2 / 3 : 0;
+        gun.mag.visible = true;
+      } else if (gun.reload === 'rocket') {
+        // The rocket sits in the front of the tube while there is one; a new one slides in from the front.
+        const ins = r >= 0 ? smooth(0.4, 0.85, r) : 1;
+        gun.mag.position.set(0, -0.025 * (1 - ins), -0.4 * (1 - ins));
+        gun.mag.visible = r >= 0 ? r >= 0.4 : s.ammo > 0;
+      } else {
+        gun.mag.position.set(0, -0.16 * out, 0.02 * out);
+        gun.mag.visible = !(r >= 0 && gun.reload === 'mag' && r > 0.4 && r < 0.5);
+      }
     }
     if (r >= 0) {
       if (gun.reload === 'mag') {
@@ -253,6 +271,16 @@ export class ViewModel {
       } else if (gun.reload === 'bolt') {
         const to = pulse(0.1, 0.8, r);
         lhx = lerp(lhx, 0.0, to); lhy = lerp(lhy, -0.06, to); lhz = lerp(lhz, 0.02, to);
+      } else if (gun.reload === 'cylinder') {
+        // The off hand takes the empty brass out and pushes the new rounds in.
+        const to = pulse(0.06, 0.92, r);
+        const dip = smooth(0.3, 0.45, r) - smooth(0.62, 0.75, r);
+        lhx = lerp(lhx, -0.05, to); lhy = lerp(lhy, -0.062 - 0.03 * dip, to); lhz = lerp(lhz, -0.03, to);
+      } else if (gun.reload === 'rocket') {
+        // The off hand reaches out past the muzzle, takes a rocket and slides it into the tube.
+        const hold = smooth(0.06, 0.3, r) * (1 - smooth(0.86, 0.97, r));
+        const ins = smooth(0.4, 0.85, r);
+        lhx = lerp(lhx, 0, hold); lhy = lerp(lhy, 0.035 - 0.025 * (1 - ins), hold); lhz = lerp(lhz, -0.745 - 0.4 * (1 - ins), hold);
       }
     }
 

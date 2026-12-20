@@ -105,19 +105,55 @@ class Sfx {
         this.tone(95, 26, 0.5, 1.0 * g, pan);
         this.burst(0.5, 0.35 * g, pan, 'lowpass', 1400, 200, 0.5, 0.14);
         break;
+      case 'revolver':
+        // A heavy magnum: a sharp crack on top of a deep boom, and a short echo.
+        this.burst(0.22, 1.05 * g, pan, 'bandpass', 2300 * dull, 380, 0.8);
+        this.tone(150, 36, 0.24, 0.95 * g, pan);
+        this.tone(320, 90, 0.08, 0.3 * g, pan, 'sawtooth');
+        this.burst(0.35, 0.3 * g, pan, 'lowpass', 900, 160, 0.6, 0.08);
+        break;
+      case 'rpg':
+        // The launch: a thump, a long hissing whoosh as the rocket motor lights, and the crackle of the blast behind the tube.
+        this.tone(110, 28, 0.45, 1.0 * g, pan);
+        this.burst(0.18, 0.9 * g, pan, 'lowpass', 3200 * dull, 260, 0.7);
+        this.burst(1.3, 0.8 * g, pan, 'bandpass', 500, 2600 * dull, 0.6, 0.03);
+        this.burst(0.8, 0.5 * g, pan, 'highpass', 1800, 5200, 0.5, 0.05);
+        break;
       case 'knife':
         this.burst(0.2, 0.35 * g, pan, 'bandpass', 500, 2600, 1.4);
         break;
     }
   }
 
+  /**
+   * A rocket explodes. `dist` is how far away it is (the sound arrives later and duller the farther it is) and `pan`
+   * which side it is on. Close blasts are a loud crack with a deep boom, then a rumble that dies away.
+   */
+  explosion(dist = 0, pan = 0): void {
+    if (!this.ctx) return;
+    const near = 1 / (1 + dist / 14);
+    const g = 0.3 + 0.7 * near;
+    const dull = Math.max(0.2, 1 - dist / 90);
+    const d = Math.min(0.7, dist / 340);
+    this.burst(0.16, 1.0 * g, pan, 'bandpass', 3200 * dull, 500, 0.8, d);
+    this.tone(78, 20, 1.0, 1.1 * g, pan, 'sine', d);
+    this.burst(1.2, 1.0 * g, pan, 'lowpass', 2600 * dull, 90, 0.6, d);
+    this.tone(48, 18, 1.3, 0.8 * g, pan, 'triangle', d + 0.04);
+    this.burst(2.0, 0.55 * g, pan, 'lowpass', 650 * dull, 55, 0.5, d + 0.12);
+    // Debris clattering down afterwards.
+    for (let i = 0; i < 5; i++) this.burst(0.05, 0.12 * g * Math.random(), pan, 'bandpass', 1200 + Math.random() * 2600, 600, 2, d + 0.35 + Math.random() * 0.9);
+  }
+
   /** The three clicks of a reload: magazine out, magazine in, charging handle. */
-  reload(stage: 'out' | 'in' | 'rack' | 'shell'): void {
+  reload(stage: 'out' | 'in' | 'rack' | 'shell' | 'slide' | 'latch'): void {
     switch (stage) {
       case 'out': this.burst(0.05, 0.5, 0, 'bandpass', 1800, 900, 2); this.tone(330, 180, 0.05, 0.2, 0, 'square'); break;
       case 'in': this.burst(0.06, 0.6, 0, 'bandpass', 1300, 700, 2); this.tone(220, 120, 0.07, 0.3, 0, 'square'); break;
       case 'rack': this.burst(0.08, 0.55, 0, 'bandpass', 2600, 1100, 2); this.tone(520, 260, 0.06, 0.2, 0, 'square', 0.05); break;
       case 'shell': this.burst(0.05, 0.45, 0, 'bandpass', 1500, 800, 2.5); this.tone(260, 150, 0.05, 0.15, 0, 'square'); break;
+      // The RPG-7: the rocket slides down the tube (a scrape and a rattle) and the latch clicks.
+      case 'slide': this.burst(0.42, 0.4, 0, 'bandpass', 700, 1800, 1.2); this.tone(150, 110, 0.4, 0.12, 0, 'sawtooth'); this.burst(0.05, 0.5, 0, 'bandpass', 900, 500, 2, 0.4); break;
+      case 'latch': this.burst(0.06, 0.6, 0, 'bandpass', 2000, 900, 2.5); this.tone(260, 130, 0.12, 0.35, 0, 'square'); break;
     }
   }
 

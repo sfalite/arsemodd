@@ -13,12 +13,12 @@
 import { controls, mergeSelf, playInWorker } from '@moddio/client/browser';
 import * as THREE from 'three';
 import { CROUCH_EYE_OFFSET, EYE_OFFSET, PLAYER_CENTER_Y, TICK_RATE } from '../config';
-import { BLOCK, CRATE, kindAt, MAP_SPACING, MAPS } from '../maps';
-import { heldIndex, type ArsemoddState, type Player, type Shot } from '../sim';
+import { BLOCK, CRATE, HOUSE, kindAt, MAP_SPACING, MAPS } from '../maps';
+import { heldIndex, rocketAt, type ArsemoddState, type Blast, type Player, type Rocket, type Shot } from '../sim';
 import { KNIFE_INDEX, WEAPONS } from '../weapons';
 import { Avatars, colorOf } from './avatars';
 import { sfx, type StepSurface } from './audio';
-import { Fx } from './fx';
+import { Fx, type RocketView } from './fx';
 import { Hud, type HudData } from './hud';
 import { loadSettings, saveSettings, settings } from './settings';
 import { ServersPanel } from './servers';
@@ -89,7 +89,7 @@ let zoomNow = 1;
 let mouseFire = false, mouseAim = false;
 let tabHeld = false;
 /** Test hooks (see window.__arsemodd): force a weapon, aiming or a reload progress for screenshots. */
-const dbg = { weapon: -1, aim: false, reload: -1, dead: false, over: false, fakes: {} as Record<string, Player>, cam: null as null | { pos: number[]; yaw: number; pitch: number } };
+const dbg = { weapon: -1, aim: false, reload: -1, dead: false, over: false, rockets: [] as RocketView[], fakes: {} as Record<string, Player>, cam: null as null | { pos: number[]; yaw: number; pitch: number } };
 
 // On a touch screen the moddio buttons hold the three actions that are used all the time; the other four
 // (RELOAD, RUN, CROUCH, KNIFE) are small buttons of our own (#tbtns) just above them, so that the row
@@ -182,6 +182,22 @@ window.addEventListener('pointerup', (e) => {
   if (e.button === 0) mouseFire = false;
   if (e.button === 2) mouseAim = false;
 });
+// A second mouse button pressed while the first is still held (fire while aiming, aim while firing) sends no
+// pointerdown or pointerup of its own; the old mouse events and the `buttons` bitmask do see it.
+canvas.addEventListener('mousedown', (e) => {
+  if (!locked()) return;
+  if (e.button === 0) mouseFire = true;
+  if (e.button === 2) mouseAim = true;
+});
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 0) mouseFire = false;
+  if (e.button === 2) mouseAim = false;
+});
+function syncMouseButtons(e: MouseEvent): void {
+  if (!locked()) return;
+  mouseFire = !!(e.buttons & 1);
+  mouseAim = !!(e.buttons & 2);
+}
 window.addEventListener('blur', () => { mouseFire = false; mouseAim = false; tabHeld = false; });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 $('btn-play').addEventListener('click', capture);
@@ -190,6 +206,7 @@ const MOUSE_SENS = 0.0021;
 const TOUCH_SENS = 0.0052;
 document.addEventListener('mousemove', (e) => {
   if (!locked() || servers.isOpen) return;
+  syncMouseButtons(e);
   const k = MOUSE_SENS * settings.sens * zoomNow;
   yaw -= e.movementX * k;
   pitch = clamp(pitch - e.movementY * k, -1.5, 1.5);
@@ -220,9 +237,10 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Tab') { e.preventDefault(); tabHeld = true; }
   else if (e.key === 'b' || e.key === 'B') { if (!e.repeat) servers.toggle(); }
   else if (e.repeat) { /* the keys below act once per press */ }
-  else if (e.key === '1') wishSlot(0);
-  else if (e.key === '2') wishSlot(1);
-  else if (e.key === 'q' || e.key === 'Q') toggleSlot();
+  // The physical key (`code`), because with Shift held (running) `key` is '!' or '@' instead of '1' or '2'.
+  else if (e.code === 'Digit1' || e.code === 'Numpad1') wishSlot(0);
+  else if (e.code === 'Digit2' || e.code === 'Numpad2') wishSlot(1);
+  else if (e.code === 'KeyQ') toggleSlot();
   else if (e.key === 'Escape' && servers.isOpen) servers.close();
   else if (e.key === ' ' || e.key.startsWith('Arrow')) e.preventDefault();
 });
@@ -314,6 +332,17 @@ let lastTickSeen = 0;
 let deathStart = 0;
 const seenFeed = new Set<string>();
 const seenShots = new Set<string>();
+const seenBlasts = new Set<string>();
+/** Rockets in flight this frame, and the offset (muzzle minus the eyes where the game launched them) that fades out as they fly. */
+const rocketViews: RocketView[] = [];
+const rocketOffsets = new Map<string, { x: number; y: number; z: number; at: number }>();
+/** The tick on screen as a fraction, so that a rocket glides between game ticks. */
+const selfSub = { tick: -1, at: 0 }, confSub = { tick: -1, at: 0 };
+function subTick(st: { tick: number; at: number }, tick: number): number {
+  const t = performance.now();
+  if (tick !== st.tick) { st.tick = tick; st.at = t; }
+  return tick + clamp((t - st.at) * TICK_RATE / 1000, 0, 1);
+}
 const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpC = new THREE.Vector3(), tmpN = new THREE.Vector3();
 const ndc = new THREE.Vector3();
 
@@ -322,12 +351,16 @@ type Frame = ReturnType<typeof game.inspect>;
 /** What the ground sounds like at a place: boxes you can stand on have their own sound, else the map's floor. */
 function surfaceAt(mapIdx: number, x: number, y: number, z: number): StepSurface {
   const map = MAPS[mapIdx];
+  const k = kindAt(map, x - map.ox, z);
   if (y - PLAYER_CENTER_Y > 0.25) {
-    const k = kindAt(map, x - map.ox, z);
     if (k === CRATE) return 'wood';
     if (k === BLOCK) return 'metal';
+    // On a roof: boards in the desert, snow in the mountains, sheet metal elsewhere.
+    if (k === HOUSE) return map.theme === 'dust' ? 'wood' : map.theme === 'frost' ? 'snow' : 'metal';
     if (k) return 'concrete';
   }
+  // Inside a house: floorboards in the workshops and cabins.
+  if (k === HOUSE && (map.theme === 'foundry' || map.theme === 'frost')) return 'wood';
   return THEMES[map.theme].steps;
 }
 
@@ -483,6 +516,7 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
     if (lastFired >= 0) {
       sfx.shot(w.id);
       vm.fire();
+      if (w.rocket) fx.backblast(camera.position, tmpC.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)));
       pitch = clamp(pitch + w.kickPitch * (0.8 + Math.random() * 0.5) * (1 - vm.aimT * 0.4), -1.5, 1.5);
       yaw += (Math.random() - 0.5) * 2 * w.kickYaw;
       recoilDebt += w.kickPitch * 0.55;
@@ -498,9 +532,11 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
   const reloading = selfP.reloadEnd > tickNow && alive;
   const reloadProg = dbg.reload >= 0 ? dbg.reload : reloading ? clamp(1 - (selfP.reloadEnd - tickNow) / w.reload, 0, 1) : -1;
   if (reloading) {
-    const stages: [number, 'out' | 'in' | 'rack' | 'shell'][] = w.id === 'shotgun'
+    const stages: [number, 'out' | 'in' | 'rack' | 'shell' | 'slide' | 'latch'][] = w.id === 'shotgun'
       ? [[0.15, 'shell'], [0.3, 'shell'], [0.45, 'shell'], [0.6, 'shell'], [0.75, 'shell'], [0.88, 'rack']]
       : w.id === 'sniper' ? [[0.25, 'out'], [0.45, 'in'], [0.62, 'rack'], [0.8, 'rack']]
+      : w.id === 'revolver' ? [[0.13, 'out'], [0.3, 'shell'], [0.42, 'shell'], [0.54, 'shell'], [0.66, 'shell'], [0.78, 'in'], [0.9, 'rack']]
+      : w.id === 'rpg' ? [[0.18, 'out'], [0.42, 'slide'], [0.88, 'latch']]
       : [[0.28, 'out'], [0.66, 'in'], [0.9, 'rack']];
     while (reloadStage < stages.length && reloadProg >= stages[reloadStage][0]) sfx.reload(stages[reloadStage++][1]);
   } else reloadStage = 0;
@@ -558,7 +594,11 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
   }
   camera.position.set(eyeX, eyeY, eyeZ);
   if (dbg.cam) camera.rotation.set(dbg.cam.pitch, dbg.cam.yaw, 0);
-  else camera.rotation.set(pitch, yaw, roll);
+  else {
+    // A blast nearby shakes the view.
+    const shake = fx.shake(dt);
+    camera.rotation.set(pitch + (Math.random() - 0.5) * 0.05 * shake, yaw + (Math.random() - 0.5) * 0.05 * shake, roll + (Math.random() - 0.5) * 0.08 * shake);
+  }
   camera.updateMatrixWorld(true);
 
   // ---- viewmodel ----
@@ -568,7 +608,7 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
     speed: selfP.speed, vy, grounded: selfP.grounded,
     reload: reloadProg, draw: drawProg,
     lookDX, lookDY, bob: settings.bob, alive: alive && playing && !dbg.cam || (!!dbg.cam && dbg.weapon >= 0),
-    sprinting: selfP.sprinting && alive,
+    sprinting: selfP.sprinting && alive, ammo: selfP.ammo,
   });
   lookDX = 0; lookDY = 0;
 
@@ -616,13 +656,15 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
     if (own) {
       vm.muzzleNdc(ndc);
       from.set(ndc.x, ndc.y, 0.5).unproject(camera).sub(camera.position).normalize().multiplyScalar(0.7).add(camera.position);
-      if (!sw.melee) fx.tracer(from, to, true, sw.pellets > 1);
+      if (sw.rocket) { /* the rocket itself is drawn (see below) */ }
+      else if (!sw.melee) fx.tracer(from, to, true, sw.pellets > 1);
       else if (sh.k !== 0) sfx.stab(sh.k === 1);
     } else {
       if (!avatars.muzzle(sh.by, from)) from.set(sh.ox, sh.oy, sh.oz);
-      if (!sw.melee) fx.tracer(from, to, false, sw.pellets > 1);
+      if (!sw.melee && !sw.rocket) fx.tracer(from, to, false, sw.pellets > 1);
       if (sh.id.endsWith(':0')) {
-        if (!sw.melee) fx.muzzleFlash(from, sw.pellets > 1 || sw.id === 'sniper');
+        if (!sw.melee) fx.muzzleFlash(from, sw.pellets > 1 || sw.id === 'sniper' || !!sw.rocket);
+        if (sw.rocket) fx.backblast(from, tmpC.set(sh.hx - sh.ox, sh.hy - sh.oy, sh.hz - sh.oz).normalize());
         tmpC.set(sh.ox - camera.position.x, 0, sh.oz - camera.position.z);
         const dist = tmpC.length();
         const right = tmpN.set(1, 0, 0).applyQuaternion(camera.quaternion);
@@ -636,6 +678,47 @@ function frame(s: ArsemoddState, selfState: ArsemoddState | null): void {
   for (const sh of selfState?.shots ?? []) if (sh.by === me) handle(sh, true);
   for (const sh of conf?.shots ?? []) if (sh.by !== me) handle(sh, false);
   if (seenShots.size > 60) for (const id of seenShots) if (!current.has(id)) seenShots.delete(id);
+
+  // ---- rockets in flight and their blasts: yours from your own predicted world, everyone else's from the room ----
+  rocketViews.length = 0;
+  const seenRockets = new Set<string>();
+  const addRocket = (r: Rocket, tf: number, own: boolean) => {
+    seenRockets.add(r.id);
+    const [rx, ry, rz] = rocketAt(r, Math.max(r.t0, tf));
+    let off = rocketOffsets.get(r.id);
+    if (!off) {
+      // It leaves from the eyes in the game, but is drawn leaving the muzzle and joining its line within a moment.
+      off = { x: 0, y: 0, z: 0, at: now };
+      if (tf - r.t0 < 6) {
+        let ok = true;
+        if (own) { vm.muzzleNdc(ndc); tmpA.set(ndc.x, ndc.y, 0.5).unproject(camera).sub(camera.position).normalize().multiplyScalar(0.7).add(camera.position); }
+        else ok = avatars.muzzle(r.by, tmpA);
+        if (ok) off = { x: tmpA.x - r.ox, y: tmpA.y - r.oy, z: tmpA.z - r.oz, at: now };
+      }
+      rocketOffsets.set(r.id, off);
+    }
+    const k = Math.exp(-(now - off.at) / 1000 * 7);
+    rocketViews.push({ id: r.id, x: rx + off.x * k, y: ry + off.y * k, z: rz + off.z * k, dx: r.dx, dy: r.dy, dz: r.dz });
+  };
+  if (selfState) { const tf = subTick(selfSub, selfState.tick); for (const r of selfState.rockets ?? []) if (r.by === me) addRocket(r, tf, true); }
+  if (conf) { const tf = subTick(confSub, conf.tick); for (const r of conf.rockets ?? []) if (r.by !== me) addRocket(r, tf, false); }
+  for (const id of rocketOffsets.keys()) if (!seenRockets.has(id)) rocketOffsets.delete(id);
+  for (const r of dbg.rockets) rocketViews.push(r);
+  fx.rockets(rocketViews, dt);
+  const handleBlast = (b: Blast, tick: number) => {
+    if (seenBlasts.has(b.id)) return;
+    seenBlasts.add(b.id);
+    if (tick - b.t > 40) return;
+    const pos = tmpB.set(b.x, b.y, b.z);
+    const dist = camera.position.distanceTo(pos);
+    fx.explosion(pos, tmpN.set(b.nx, b.ny, b.nz), b.k, dist);
+    tmpC.set(b.x - camera.position.x, 0, b.z - camera.position.z);
+    const right = tmpA.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    sfx.explosion(dist, tmpC.lengthSq() > 0.25 ? right.dot(tmpC.normalize()) : 0);
+  };
+  for (const b of selfState?.blasts ?? []) if (b.by === me) handleBlast(b, tickNow);
+  for (const b of conf?.blasts ?? []) if (b.by !== me) handleBlast(b, hudTick);
+  if (seenBlasts.size > 80) { const live = new Set([...(selfState?.blasts ?? []), ...(conf?.blasts ?? [])].map((b) => b.id)); for (const id of seenBlasts) if (!live.has(id)) seenBlasts.delete(id); }
 
   // ---- the world ----
   avatars.update(players, me, tickNow, dt, camera.position);
@@ -707,6 +790,13 @@ game.onFrame(({ state, self }) => {
     fx.tracer(new THREE.Vector3(from[0], from[1], from[2]), new THREE.Vector3(to[0], to[1], to[2]), false, false);
     fx.impact(new THREE.Vector3(to[0], to[1], to[2]), new THREE.Vector3(normal[0], normal[1], normal[2]), kind);
   },
+  /** Test: a rocket explodes at a point (kind 0 air, 1 wall with a normal, 2 player). */
+  explode(at: number[], normal: number[] = [0, 1, 0], kind = 1) {
+    fx.explosion(new THREE.Vector3(at[0], at[1], at[2]), new THREE.Vector3(normal[0], normal[1], normal[2]), kind, camera.position.distanceTo(tmpB.set(at[0], at[1], at[2])));
+    sfx.explosion(camera.position.distanceTo(tmpB.set(at[0], at[1], at[2])), 0);
+  },
+  /** Test: a rocket flying from a point along a direction (it stays at that spot: the renderer draws it as given). */
+  rocketAt(list: { id: string; x: number; y: number; z: number; dx: number; dy: number; dz: number }[] | null) { dbg.rockets = list ?? []; },
   position() { return [camera.position.x, camera.position.y, camera.position.z]; },
   /** A free camera (for looking at the maps): cam([x, y, z], yaw, pitch); cam(null) gives the view back. */
   cam(pos: number[] | null, y = 0, p = 0) { dbg.cam = pos ? { pos, yaw: y, pitch: p } : null; lastFov = -1; },

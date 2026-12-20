@@ -8,15 +8,15 @@
  * prepared during the intermission.
  */
 import * as THREE from 'three';
-import { BLOCK, CRATE, MAPS, OUTER, TILE, TOWER, WALL, type Box, type MapDef } from '../maps';
+import { BLOCK, CRATE, HOUSE_WALL, HWALL, MAPS, OUTER, ROOF, TILE, TOWER, WALL, type Box, type MapDef } from '../maps';
 import { getSurface, pbrMaterial, releaseSurface, surfaceKey, softDot, type PbrSet, type SurfaceRecipe } from './textures';
 import { THEMES, type Role, type Theme } from './themes';
 
 interface Buf { pos: number[]; nor: number[]; uv: number[]; col: number[]; idx: number[] }
 const newBuf = (): Buf => ({ pos: [], nor: [], uv: [], col: [], idx: [] });
 
-const ROLE_OF: Record<number, Role> = { [OUTER]: 'outer', [WALL]: 'wall', [TOWER]: 'tower', [BLOCK]: 'block', [CRATE]: 'crate' };
-const ROLES: Role[] = ['floor', 'wall', 'tower', 'block', 'crate', 'outer'];
+const ROLE_OF: Record<number, Role> = { [OUTER]: 'outer', [WALL]: 'wall', [TOWER]: 'tower', [BLOCK]: 'block', [CRATE]: 'crate', [HWALL]: 'house', [ROOF]: 'roof' };
+const ROLES: Role[] = ['floor', 'wall', 'tower', 'block', 'crate', 'outer', 'house', 'roof', 'indoor'];
 
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 /** Fake ambient occlusion: faces get darker towards the floor. */
@@ -39,25 +39,29 @@ function face(b: Buf, pts: V3[], n: V3, uvf: (p: V3) => [number, number], shade:
   b.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
 }
 
-/** A side face, cut into strips so the ambient-occlusion gradient has vertices to sit on. */
-function side(b: Buf, a: V3, c: V3, height: number, n: V3, uf: (p: V3) => number, sv: number, tint: Tint): void {
-  const cuts = [0, ...(height > 1.5 ? [0.4, 1.2] : height > 0.6 ? [0.5 * height] : []), height];
+/** A side face from `y0` to `height`, cut into strips so the ambient-occlusion gradient has vertices to sit on. */
+function side(b: Buf, a: V3, c: V3, y0: number, height: number, n: V3, uf: (p: V3) => number, sv: number, tint: Tint): void {
+  const span = height - y0;
+  const cuts = [y0, ...(span > 1.5 ? [y0 + 0.4, y0 + 1.2] : span > 0.6 ? [y0 + 0.5 * span] : []), height];
   for (let i = 0; i < cuts.length - 1; i++) {
-    const y0 = cuts[i], y1 = cuts[i + 1];
-    face(b, [[a[0], y0, a[2]], [c[0], y0, c[2]], [c[0], y1, c[2]], [a[0], y1, a[2]]], n,
+    const ya = cuts[i], yb = cuts[i + 1];
+    face(b, [[a[0], ya, a[2]], [c[0], ya, c[2]], [c[0], yb, c[2]], [a[0], yb, a[2]]], n,
       (p) => [uf(p), p[1] / sv], (p) => ao(p[1]), tint);
   }
 }
 
-/** One box. `ox` shifts the UVs so a texture continues across neighbouring boxes of the same map. */
+/** One box (it may float: a lintel or a roof has `y0` above the floor). */
 function addBox(b: Buf, bx: Box, su: number, sv: number, tint: Tint): void {
   const { x0, z0, x1, z1, height: h } = bx;
+  const y0 = bx.y0 ?? 0;
   // east (+x), west (-x), north (-z), south (+z), top
-  side(b, [x1, 0, z1], [x1, 0, z0], h, [1, 0, 0], (p) => -p[2] / su, sv, tint);
-  side(b, [x0, 0, z0], [x0, 0, z1], h, [-1, 0, 0], (p) => p[2] / su, sv, tint);
-  side(b, [x1, 0, z0], [x0, 0, z0], h, [0, 0, -1], (p) => -p[0] / su, sv, tint);
-  side(b, [x0, 0, z1], [x1, 0, z1], h, [0, 0, 1], (p) => p[0] / su, sv, tint);
+  side(b, [x1, 0, z1], [x1, 0, z0], y0, h, [1, 0, 0], (p) => -p[2] / su, sv, tint);
+  side(b, [x0, 0, z0], [x0, 0, z1], y0, h, [-1, 0, 0], (p) => p[2] / su, sv, tint);
+  side(b, [x1, 0, z0], [x0, 0, z0], y0, h, [0, 0, -1], (p) => -p[0] / su, sv, tint);
+  side(b, [x0, 0, z1], [x1, 0, z1], y0, h, [0, 0, 1], (p) => p[0] / su, sv, tint);
   face(b, [[x0, h, z1], [x1, h, z1], [x1, h, z0], [x0, h, z0]], [0, 1, 0], (p) => [p[0] / su, -p[2] / su], () => 1, tint);
+  // The underside of a floating box (the ceiling of a room, the top of a doorway).
+  if (y0 > 0) face(b, [[x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1]], [0, -1, 0], (p) => [p[0] / su, p[2] / su], () => 0.8, tint);
 }
 
 function toGeometry(b: Buf): any {
@@ -384,6 +388,18 @@ export function createWorld(renderer: any): World {
     for (const [kind, buf] of byKind) {
       const role = ROLE_OF[kind];
       add(toGeometry(buf), pbrMaterial(sets[role], { normalScale: th.surfaces[role].normal ?? 1, vertexColors: true }), true);
+    }
+    // The floor inside every house.
+    if (m.houses.length) {
+      const ib = newBuf();
+      const fsu = th.surfaces.indoor.across;
+      for (const h of m.houses) {
+        const ix0 = h.x + HOUSE_WALL, iz0 = h.z + HOUSE_WALL, ix1 = h.x + h.w - HOUSE_WALL, iz1 = h.z + h.d - HOUSE_WALL;
+        face(ib, [[ix0, 0.03, iz1], [ix1, 0.03, iz1], [ix1, 0.03, iz0], [ix0, 0.03, iz0]], [0, 1, 0], (p) => [p[0] / fsu, -p[2] / fsu], () => 1, WHITE);
+      }
+      const im = pbrMaterial(sets.indoor, { normalScale: th.surfaces.indoor.normal ?? 1, vertexColors: true });
+      im.polygonOffset = true; im.polygonOffsetFactor = -2; im.polygonOffsetUnits = -2;
+      add(toGeometry(ib), im, false);
     }
     // Light strips along the top of the outer wall and on the tower roofs.
     const glowA = new THREE.MeshStandardMaterial({ color: 0x101010, emissive: th.glow.a, emissiveIntensity: th.id === 'neon' ? 3.2 : 2.2, roughness: 0.4 });

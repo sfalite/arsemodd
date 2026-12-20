@@ -221,6 +221,7 @@ export class Avatars {
       const w = WEAPONS[held];
       av.mount.position.set(0.17, -0.12, -0.36 + av.kick * (w.melee ? -0.16 : 0.05));
       const reloading = p.reloadEnd > tickNow;
+      if (av.gun && av.gun.reload === 'rocket' && av.gun.mag) av.gun.mag.visible = p.ammo > 0 || reloading; // the RPG-7 is empty after its one rocket
       av.mount.rotation.x = reloading ? -0.55 : av.kick * (w.melee ? 0.6 : 0.12);
       for (const m of av.bodyMats) m.emissive.setRGB(av.flash * 0.85, av.flash * 0.08, av.flash * 0.08);
 

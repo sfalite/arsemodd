@@ -21,7 +21,7 @@ export interface SurfaceRecipe {
 }
 
 export type GenName =
-  | 'slabs' | 'sand' | 'snow' | 'asphalt' | 'plates' | 'corrugated' | 'bricks' | 'concrete' | 'planks'
+  | 'slabs' | 'sand' | 'snow' | 'asphalt' | 'plates' | 'corrugated' | 'bricks' | 'concrete' | 'planks' | 'boards'
   | 'gunmetal' | 'polymer' | 'wood' | 'anodized' | 'steelblade' | 'rubber' | 'brass';
 
 type RGB = [number, number, number];
@@ -323,6 +323,39 @@ const planks: Gen = (u, v, px, p) => {
   px.ao = 0.6 + 0.4 * plankEdge;
 };
 
+/** Plain boards, no frame: floorboards, cabin walls and plank roofs. Tiles in both directions. */
+const boards: Gen = (u, v, px, p) => {
+  const n: number = p.rows ?? 8;
+  const row = Math.floor(v * n);
+  const fv = frac(v * n);
+  const stagger = hash2(row, 3, 8);
+  const ju = u * 2 + stagger; // two boards per tile along u, joints staggered from row to row
+  const board = row * 7 + Math.floor(ju);
+  const fj = frac(ju);
+  const g = stretched(u, v, 8, 96, 5 + (board & 7));
+  const g2 = stretched(u, v, 4, 40, 9);
+  const palette: RGB = p.base ?? [140, 100, 62];
+  setCol(px, palette, 0.78 + 0.34 * hash2(board, 5, 4));
+  shade(px, 0.8 + 0.32 * g + 0.2 * (g2 - 0.5));
+  const gapV = smooth(0.0, 0.07, Math.min(fv, 1 - fv));
+  const gapU = smooth(0.0, 0.012, Math.min(fj, 1 - fj));
+  const edge = Math.min(gapV, gapU);
+  px.h = 0.58 + 0.1 * g - (1 - edge) * 0.4;
+  shade(px, 0.45 + 0.55 * edge);
+  // Knots and nails near the board ends.
+  const kx = frac(u * 2.3 + board * 0.37) - 0.5, ky = fv - 0.5;
+  if (hash2(board, 77, 1) > 0.75 && kx * kx * 0.3 + ky * ky < 0.02) { shade(px, 0.6); px.h -= 0.08; }
+  for (const nu of [0.04, 0.96]) {
+    const d = Math.hypot((fj - nu) * 3, (fv - 0.5) * 0.7);
+    if (d < 0.05) { setCol(px, [60, 62, 66]); px.metal = 0.9; px.rough = 0.4; px.h += 0.15; }
+  }
+  const dirt = smooth(0.55, 0.78, fbm(u, v, 6, 4, 25));
+  shade(px, 1 - dirt * 0.25);
+  if (p.frost) lerpCol(px, [230, 240, 250], smooth(0.35, 0.95, fbm(u, v, 14, 4, 31)) * p.frost * 0.7);
+  if (px.metal < 0.5) px.rough = (p.rough ?? 0.75) + 0.2 * g;
+  px.ao = 0.6 + 0.4 * edge;
+};
+
 // ---- weapon materials ------------------------------------------------------------------------
 
 /** Dark blued steel with machining marks and worn edges. */
@@ -403,7 +436,7 @@ const brass: Gen = (u, v, px) => {
 };
 
 const GENS: Record<GenName, Gen> = {
-  slabs, sand, snow, asphalt, plates, corrugated, bricks, concrete, planks, gunmetal, polymer, wood, anodized, steelblade, rubber, brass,
+  slabs, sand, snow, asphalt, plates, corrugated, bricks, concrete, planks, boards, gunmetal, polymer, wood, anodized, steelblade, rubber, brass,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -549,6 +582,27 @@ export function softDot(): any {
   const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
   g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.35, 'rgba(255,255,255,.6)'); g.addColorStop(1, 'rgba(255,255,255,0)');
   x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** A puff of smoke: a few soft blobs piled up, white with an alpha so it can be tinted (and drawn normally, not added). */
+export function smokePuff(): any {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d')!;
+  let s = 7;
+  const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+  for (let i = 0; i < 26; i++) {
+    const a = rnd() * Math.PI * 2, d = Math.sqrt(rnd()) * 30, r = 16 + rnd() * 20;
+    const px = 64 + Math.cos(a) * d, py = 64 + Math.sin(a) * d;
+    const g = x.createRadialGradient(px, py, 0, px, py, r);
+    g.addColorStop(0, `rgba(255,255,255,${0.16 + rnd() * 0.12})`); g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  }
+  // Fade the edge so the square never shows.
+  const e = x.createRadialGradient(64, 64, 34, 64, 64, 64);
+  e.addColorStop(0, 'rgba(0,0,0,0)'); e.addColorStop(1, 'rgba(0,0,0,1)');
+  x.globalCompositeOperation = 'destination-out'; x.fillStyle = e; x.fillRect(0, 0, 128, 128);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
