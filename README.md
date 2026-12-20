@@ -11,7 +11,7 @@ winner and the final standings, then the next round starts on the **next map** w
 countdown starts and the round begins. If players leave and only one is left, the game goes back to waiting.
 
 Like in Arsenal, **every kill swaps your primary weapon** for the next one on the ladder:
-Pistol → SMG → Shotgun → Assault Rifle → Sniper Rifle (and back to the Pistol).
+Pistol → Revolver → SMG → Shotgun → Assault Rifle → Sniper Rifle → RPG-7 (and back to the Pistol).
 Everybody also carries a **Knife as the secondary weapon** (`2` / `Q`).
 
 ## Controls
@@ -26,7 +26,7 @@ Everybody also carries a **Knife as the secondary weapon** (`2` / `Q`).
 | Aim down sights | right click or `V` | **AIM** button |
 | Jump | `Space` | **JUMP** button |
 | Reload | `R` | **RELOAD** button |
-| Primary / knife | `1` / `2`, `Q` toggles, mouse wheel | **KNIFE** button |
+| Primary / knife | `1` / `2`, `Q` toggles, mouse wheel (works while holding `Shift` to run) | **KNIFE** button |
 | Scoreboard | hold `Tab` | – |
 | Server list | `B` or the **Servers** button | the **Servers** button |
 | Free the mouse / pause menu | `Esc` | – |
@@ -37,18 +37,24 @@ The pause menu also has mouse sensitivity, field of view, volume, shadows and vi
 
 ## What is in the game
 
-- **4 maps** that rotate every round (all of them are in the one physics world, side by side, so the
+- **4 big maps** that rotate every round (all of them are in the one physics world, side by side, so the
   sim never adds or removes colliders; the client shows the one being played):
 
-  | Map | Size | Look |
-  |---|---|---|
-  | Foundry | 72 × 72 m | brick and containers under a clear sky |
-  | Dust Yard | 80 × 56 m | desert, sandstone, wind-blown dust |
-  | Neon Docks | 88 × 52 m | night, wet asphalt, rain, neon lights |
-  | Frostbite | 80 × 80 m | snow, frost-covered concrete, falling snow |
+  | Map | Size | Houses | Look |
+  |---|---|---|---|
+  | Foundry | 120 × 120 m | 12 | brick and containers under a clear sky |
+  | Dust Yard | 140 × 96 m | 12 | desert, sandstone, wind-blown dust |
+  | Neon Docks | 152 × 88 m | 12 | night, wet asphalt, rain, neon lights |
+  | Frostbite | 128 × 128 m | 16 | snow, frost-covered concrete, falling snow |
 
   Each map has its own sky, fog, lighting, weather, textures, footstep sounds and minimap colours
   (`client/themes.ts`). Low crates can be jumped onto; blocks and towers are reached by crate steps.
+- **Houses to fight in and around**: every map has a village of houses and sheds (`maps.ts`). They have
+  real walls (0.3 m thick), **doors** you can walk through, **windows** you can shoot through or jump
+  and crouch through, wide **garage doors**, a roof you can stand on (reach it by the crate-and-block
+  stairs next to some houses) and a floor of its own inside (boards, concrete or plates, depending on
+  the map). Some have crates and blocks inside as furniture you can use as cover. Bullets stop at walls and roofs, rockets
+  explode on them.
 - **PBR materials everywhere**: floors, walls, towers, crates and every weapon use albedo + normal +
   ambient occlusion / roughness / metalness maps. They are generated in code when the page loads
   (`client/textures.ts`), so no image files are shipped. Image-based lighting per map, a
@@ -58,13 +64,22 @@ The pause menu also has mouse sensitivity, field of view, volume, shadows and vi
 - **Physics with Rapier 3D** (`@dimforge/rapier3d-deterministic-compat`, through `@moddio/sim/rapier`):
   every player is a capsule, the arenas are static colliders, shots are Rapier ray casts.
   Everything runs in the deterministic sim, so rollback and late joiners stay in sync.
-- **6 weapons, all modelled in 3D** (`client/guns.ts`) with detailed parts (rails, sights, magazines,
+- **8 weapons, all modelled in 3D** (`client/guns.ts`) with detailed parts (rails, sights, magazines,
   stocks, a walnut-and-steel shotgun, a blade with a fuller on the knife) and shown both as a
   first-person view model and in the hands of other players. Each has its own damage, headshot
   multiplier, fire rate, spread, magazine, reload time, range, move speed and zoom (`weapons.ts`).
   - **Reload** (key `R`, automatic when the magazine is empty) with a per-weapon animation.
   - **Aim** zooms, tightens the spread, slows you down and brings the sights to the centre of the
     screen. The Sniper Rifle aims through a full-screen scope.
+  - **Revolver**: 6 rounds, 52 damage per shot, a swing-out cylinder that is emptied and reloaded one
+    round at a time, hammer that cocks on every shot.
+  - **RPG-7** (last gun of the ladder): a real rocket that flies (46 m/s, with a smoke trail and a
+    flame) and **explodes** on the first wall, floor or player in its way, or after 3.3 s. The blast
+    deals up to 140 damage within 5.5 m (falling off with distance, blocked by walls), throws players
+    away and leaves a scorch mark. It **hurts you too** (half damage, and you can rocket-jump) and
+    the **back-blast** shows behind the launcher. One rocket per reload; the model shows the rocket
+    in the tube, loads a new one when you reload and the explosion shakes the camera and is heard
+    from far away (delayed by distance).
   - **Knife**: 55 damage, 2.4 m reach, fast, and you move faster with it.
   - Recoil, muzzle flash, tracers, bullet-hole decals, sparks and dust, hit markers, headshot bonus.
     Tracers fly to the point that was hit and are gone when they get there.
@@ -87,6 +102,9 @@ The pause menu also has mouse sensitivity, field of view, volume, shadows and vi
   the first wall and hits the first player in the way. Headshots are detected by hit height.
 - Respawning takes 3 s, at the spawn point farthest from the living players, with 2 s of protection
   (protection ends when you fire).
+- Rockets are not hitscan: they live in the sim state and their position is a pure function of the tick,
+  so they roll back cleanly. An explosion is a `blast` entry kept for 30 ticks so every client can draw it.
+  Killing yourself with your own rocket takes a death but gives no kill (and no weapon change).
 - Damage from several shots in the same tick is applied together, so the lowest player id does not win every tie.
 - Round tie-break: most kills, then fewest deaths. If still equal, all tied players win.
   A round with no kills has no winner.
@@ -98,14 +116,14 @@ The pause menu also has mouse sensitivity, field of view, volume, shadows and vi
 | Path | What it is |
 |---|---|
 | `config.ts` | Every tunable number (kill limit, round time, minimum players, countdown, hp, speeds, crouch, gravity, jump, respawn, protection, ladder on/off). |
-| `weapons.ts` | The weapon list (the knife is the last entry) and `weaponIndexFor(kills)`. |
-| `maps.ts` | The four arenas (tile maps, merged collision boxes, spawn points) and where each one sits in the world. |
+| `weapons.ts` | The weapon list (the knife is the last entry), the rocket constants and `weaponIndexFor(kills)`. |
+| `maps.ts` | The four arenas (tile maps, houses with doors / windows / roofs, merged collision boxes, spawn points) and where each one sits in the world (`MAP_SPACING` = 200 m). |
 | `sim.ts` | The deterministic rules (Rapier 3D). Bump `version` when the rules change. |
 | `server.ts`, `moddio.json` | Platform glue. Keep `"name"` and `"game"` in `moddio.json` as they are. |
 | `client/main.ts` | Entry point: renderer, input, camera, HUD feed, footsteps, damage tracking, test hooks. |
 | `client/world.ts`, `themes.ts`, `textures.ts` | The arenas: sky, weather, lights, per-map themes, procedural PBR textures. |
 | `client/guns.ts`, `viewmodel.ts`, `avatars.ts` | 3D weapons, first-person hands and gun, other players. |
-| `client/fx.ts`, `audio.ts` | Tracers, decals, particles, muzzle flashes, sounds and footsteps. |
+| `client/fx.ts`, `audio.ts` | Tracers, decals, particles, muzzle flashes, rockets, explosions, sounds and footsteps. |
 | `client/hud.ts`, `servers.ts`, `settings.ts`, `index.html` | The UI. |
 | `npm/` | The game's npm packages: `three` and Rapier. Run `npm install` inside `npm/` after cloning. |
 
@@ -119,4 +137,4 @@ npx moddio test                  # determinism check and rules
 
 Open two tabs to leave the waiting screen. The browser console has a small `window.__arsemodd`
 object with test hooks (turn the camera, preview weapons and maps, spawn fake players, show damage
-indicators). It only changes what is drawn locally, never the game state.
+indicators, trigger explosions and rockets). It only changes what is drawn locally, never the game state.
